@@ -1,0 +1,191 @@
+// SPDX-FileCopyrightText: 2027 Justinas V. Daugmaudis
+// SPDX-License-Identifier: BSL-1.0
+
+module;
+
+#include <SDL3/SDL.h>
+
+#include <backends/imgui_impl_sdl3.h>
+#include <backends/imgui_impl_vulkan.h>
+#include <imgui.h>
+
+export module gdemo:debug_ui;
+
+import :window;
+import :device;
+
+namespace gdemo
+{
+
+/// @brief Draws Dear ImGui on top of a frame.
+/// @details ImGui keeps its state in a global, so there can be only one of these. Its backends
+/// bring their own pipeline, buffers and textures, which the render graph knows nothing about.
+export class [[nodiscard("debug_ui owns GPU resources and must not be discarded")]] debug_ui
+{
+public:
+    /// @param frames_in_flight At least 2
+    debug_ui(const window& win, const instance& inst, const device& dev,
+             std::uint32_t frames_in_flight);
+
+    /// @brief Has to be called before the first record(), and again if the formats change.
+    /// @note The device must be idle.
+    void create_pipeline(const vk::PipelineRenderingCreateInfo& formats);
+
+    /// @brief Has to see all the events, even while the UI is hidden.
+    void process_event(const SDL_Event& event) { ImGui_ImplSDL3_ProcessEvent(&event); }
+
+    /// @brief Whether the mouse is over the UI, or dragging a part of it.
+    [[nodiscard]] bool wants_mouse() const { return ImGui::GetIO().WantCaptureMouse; }
+
+    /// @brief Whether text is being typed into the UI.
+    /// @details WantCaptureKeyboard is also set while a slider is dragged, which has no use for the
+    /// keys. This way one can move around and tune something at the same time.
+    [[nodiscard]] bool wants_keyboard() const { return ImGui::GetIO().WantTextInput; }
+
+    void toggle() noexcept { is_visible_ = !is_visible_; }
+
+    /// @brief Builds the UI of a frame.
+    /// @param contents Calls ImGui. It is skipped while the UI is hidden.
+    template <std::invocable Contents> void build(Contents&& contents)
+    {
+        // Hidden or not, so that ImGui keeps track of the input
+        begin_frame();
+        if (is_visible_) {
+            std::invoke(std::forward<Contents>(contents));
+        }
+        ImGui::Render();
+    }
+
+    /// @brief Draws what was built last, on attachments with the formats of create_pipeline().
+    void record(vk::CommandBuffer cmd_buf, vk::Extent2D extent) const;
+
+private:
+    static void begin_frame();
+
+    struct context_deleter {
+        static void operator()(ImGuiContext* p) noexcept { ImGui::DestroyContext(p); }
+    };
+
+    struct platform_backend {
+        explicit platform_backend(const window& win);
+        ~platform_backend() { ImGui_ImplSDL3_Shutdown(); }
+        platform_backend(const platform_backend&) = delete;
+        platform_backend& operator=(const platform_backend&) = delete;
+    };
+
+    struct renderer_backend {
+        renderer_backend(const instance& inst, const device& dev, std::uint32_t frames_in_flight);
+        ~renderer_backend() { ImGui_ImplVulkan_Shutdown(); }
+        renderer_backend(const renderer_backend&) = delete;
+        renderer_backend& operator=(const renderer_backend&) = delete;
+    };
+
+    std::unique_ptr<ImGuiContext, context_deleter> context_;
+    platform_backend platform_;
+    renderer_backend renderer_;
+    bool is_visible_ = true;
+};
+
+// SPIR-V is a stream of 32-bit words
+alignas(std::uint32_t) static constexpr unsigned char debug_ui_frag_code[] = {
+#embed <debug_ui.frag.spv>
+};
+
+[[nodiscard]] static ImGuiContext* create_context(const window& win)
+{
+    IMGUI_CHECKVERSION();
+    ImGuiContext* context = ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr; // Don't litter the working directory
+
+    const float scale = SDL_GetWindowDisplayScale(win.handle());
+    if (scale > 0.0f) { // Zero if it fails
+        ImGuiStyle& style = ImGui::GetStyle();
+        style.ScaleAllSizes(scale);
+        style.FontScaleDpi = scale;
+    }
+    return context;
+}
+
+debug_ui::platform_backend::platform_backend(const window& win)
+{
+    if (!ImGui_ImplSDL3_InitForVulkan(win.handle())) {
+        throw std::runtime_error{"Could not initialize the SDL backend of ImGui"};
+    }
+}
+
+debug_ui::renderer_backend::renderer_backend(const instance& inst, const device& dev,
+                                             std::uint32_t frames_in_flight)
+{
+    // Does nothing if the Vulkan loader is linked
+    const auto load = [](const char* name, void* user_data) {
+        const auto& inst = *static_cast<const instance*>(user_data);
+        return inst.dispatcher()->vkGetInstanceProcAddr(inst.handle(), name);
+    };
+    if (!ImGui_ImplVulkan_LoadFunctions(instance::required_api_version, load,
+                                        const_cast<instance*>(&inst))) {
+        throw std::runtime_error{"Could not load the Vulkan functions that ImGui needs"};
+    }
+
+    ImGui_ImplVulkan_InitInfo info{};
+    info.ApiVersion = instance::required_api_version;
+    info.Instance = inst.handle();
+    info.PhysicalDevice = *dev.physical_device();
+    info.Device = *dev.handle();
+    info.QueueFamily = dev.graphics_queue_family_index();
+    info.Queue = *dev.graphics_queue();
+    info.DescriptorPoolSize = IMGUI_IMPL_VULKAN_MINIMUM_SAMPLED_IMAGE_POOL_SIZE;
+    // These only tell how many frames have to be over before a buffer can be used again
+    info.MinImageCount = frames_in_flight;
+    info.ImageCount = frames_in_flight;
+    info.UseDynamicRendering = true;
+    info.CheckVkResultFn = [](VkResult rc) {
+        if (rc < 0) {
+            throw std::system_error{vk::make_error_code(std::bit_cast<vk::Result>(rc)), "ImGui"};
+        }
+    };
+    info.CustomShaderFragCreateInfo = {
+        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+        .codeSize = sizeof(debug_ui_frag_code),
+        .pCode = reinterpret_cast<const std::uint32_t*>(debug_ui_frag_code),
+    };
+    if (!ImGui_ImplVulkan_Init(&info)) {
+        throw std::runtime_error{"Could not initialize the Vulkan backend of ImGui"};
+    }
+}
+
+debug_ui::debug_ui(const window& win, const instance& inst, const device& dev,
+                   std::uint32_t frames_in_flight)
+    : context_(create_context(win))
+    , platform_(win)
+    , renderer_(inst, dev, frames_in_flight)
+{
+}
+
+void debug_ui::create_pipeline(const vk::PipelineRenderingCreateInfo& formats)
+{
+    ImGui_ImplVulkan_PipelineInfo info{};
+    info.PipelineRenderingCreateInfo = formats;
+    ImGui_ImplVulkan_CreateMainPipeline(&info);
+}
+
+void debug_ui::begin_frame()
+{
+    ImGui_ImplVulkan_NewFrame();
+    ImGui_ImplSDL3_NewFrame();
+    ImGui::NewFrame();
+}
+
+void debug_ui::record(vk::CommandBuffer cmd_buf, vk::Extent2D extent) const
+{
+    ImDrawData* data = ImGui::GetDrawData();
+    if (data == nullptr) {
+        return; // Nothing has been built yet
+    }
+    // The window may have been resized since the swapchain was created, and nothing may be drawn
+    // outside of the render area
+    data->DisplaySize = {static_cast<float>(extent.width) / data->FramebufferScale.x,
+                         static_cast<float>(extent.height) / data->FramebufferScale.y};
+    ImGui_ImplVulkan_RenderDrawData(data, cmd_buf);
+}
+
+} // namespace gdemo
