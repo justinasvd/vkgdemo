@@ -9,11 +9,17 @@ layout(set = 0, binding = 0, std140) uniform frame_uniforms
     vec4 eye;
     mat3 sky_rotation;
     vec4 light_styles[3]; // Intensities of the 12 styles
+    float wave_phase;
 };
 
 layout(push_constant) uniform draw_constants
 {
     mat4 transform;
+    // Of the texture
+    vec2 sway;
+    vec2 sway_phase;
+    vec2 scroll;
+    vec2 flow;
     uint kind;
 };
 

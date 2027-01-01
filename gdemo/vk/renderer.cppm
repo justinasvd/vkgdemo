@@ -28,20 +28,30 @@ struct frame_uniforms {
     glm::vec4 eye;
     glm::mat3x4 sky_rotation; // A mat3, which has padded columns
     std::array<glm::vec4, light_style_count / 4> light_styles;
+    float wave_phase;
 };
-static_assert(sizeof(frame_uniforms) == 176);
+static_assert(sizeof(frame_uniforms) == 180);
+
+/// @brief Where a texture_motion is at some point in time.
+struct texture_shift {
+    glm::vec2 sway;
+    glm::vec2 sway_phase;
+    glm::vec2 scroll;
+    glm::vec2 flow;
+};
 
 /// @brief Per-draw shader input.
 struct draw_constants {
     glm::mat4 transform;
+    texture_shift shift;
     enum class surface : std::uint32_t { opaque, translucent, sky } kind;
 };
-static_assert(sizeof(draw_constants) == 68);
+static_assert(sizeof(draw_constants) == 100);
 
 /// @brief What the simulation wants to show.
 export struct frame_view {
     camera eye;
-    std::chrono::duration<float> time; // Drives the lights and the sky
+    std::chrono::duration<float> time; // Drives the lights, the sky, textures and liquids
 
     // One for each model of the level. The identity leaves a model where the level has it.
     std::span<const glm::mat4> model_transforms;
@@ -106,6 +116,7 @@ private:
 
     level_mesh mesh_;
     std::span<const glm::mat4> model_transforms_; // For draw_level(); only valid during draw()
+    std::vector<texture_shift> texture_shifts_;   // For draw_level(), one for each texture
     frame_uniforms uniforms_{};
 
     present_policy present_policy_;
@@ -197,6 +208,7 @@ void renderer::build_graph()
     vertices->add_vertex_attribute(vk::Format::eR8G8B8A8Unorm, offsetof(level_mesh::vertex, color));
     vertices->add_vertex_attribute(vk::Format::eR8G8B8A8Uint,
                                    offsetof(level_mesh::vertex, light_styles));
+    vertices->add_vertex_attribute(vk::Format::eR32Sfloat, offsetof(level_mesh::vertex, wave));
     vertices->schedule_upload(std::span<const level_mesh::vertex>{mesh_.vertices});
 
     auto indices =
@@ -302,6 +314,24 @@ void renderer::set_fullscreen(bool fullscreen)
     window_.set_fullscreen(fullscreen);
 }
 
+/// @brief Takes off whole periods, because small numbers are more precise in the shader.
+[[nodiscard]] static glm::vec2 advance(glm::vec2 speed, std::chrono::duration<float> time,
+                                       float period) noexcept
+{
+    return glm::mod(speed * time.count(), period);
+}
+
+[[nodiscard]] static texture_shift shift_at(const texture_motion& motion,
+                                            std::chrono::duration<float> time) noexcept
+{
+    return {
+        .sway = motion.sway,
+        .sway_phase = advance(motion.sway_speed, time, 2.0f * std::numbers::pi_v<float>),
+        .scroll = advance(motion.scroll, time, 1.0f),
+        .flow = advance(motion.flow, time, 1.0f),
+    };
+}
+
 void renderer::update_frame_uniforms(const frame_view& view)
 {
     const auto [width, height] = swapchain_.extent();
@@ -317,6 +347,11 @@ void renderer::update_frame_uniforms(const frame_view& view)
     static_assert(sizeof(styles) == sizeof(uniforms_.light_styles));
     std::memcpy(&uniforms_.light_styles, &styles, sizeof(styles));
 
+    // Genesis3D ties it to the frame rate, so there is no right value
+    static constexpr std::chrono::duration<float> wave_period{2.0f};
+    uniforms_.wave_phase =
+        2.0f * std::numbers::pi_v<float> * std::fmod(view.time / wave_period, 1.0f);
+
     frame_uniform_buffer_->schedule_upload(std::span<const frame_uniforms>{&uniforms_, 1});
 }
 
@@ -326,7 +361,7 @@ void renderer::draw_level(const graphics_pass& pass, const vk::raii::CommandBuff
         pass.bind_material(cmd_buf, batch.texture);
         cmd_buf.pushConstants<draw_constants>(
             *pass.layout, vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, 0,
-            draw_constants{model_transforms_[batch.model], kind});
+            draw_constants{model_transforms_[batch.model], texture_shifts_[batch.texture], kind});
         cmd_buf.drawIndexed(batch.index_count, 1, batch.first_index, 0, 0);
     };
 
@@ -355,6 +390,10 @@ void renderer::draw(const frame_view& view)
                                            view.model_transforms.size(), mesh_.model_count)};
     }
     model_transforms_ = view.model_transforms;
+    texture_shifts_.assign_range(mesh_.textures |
+                                 std::views::transform([&](const level_mesh::texture& tex) {
+                                     return shift_at(tex.motion, view.time);
+                                 }));
 
     if (swapchain_stale_) {
         const auto [width, height] = window_.size_in_pixels();

@@ -56,6 +56,19 @@ vec3 light()
     return min(sum, vec3(1.0));
 }
 
+vec4 sample_albedo()
+{
+    const float two_pi = 6.28318530718;
+    vec2 uv = in_uv + scroll;
+    uv.x -= sway.x * cos(two_pi * uv.y + sway_phase.x);
+    uv.y -= sway.y * cos(two_pi * uv.x + sway_phase.y);
+    if (flow == vec2(0.0)) {
+        return texture(albedo, vec3(uv, 0.0));
+    }
+    return 0.5 * (texture(albedo, vec3(uv.x + flow.x, uv.y, 0.0)) +
+                  texture(albedo, vec3(uv.x, uv.y + flow.y, 0.0)));
+}
+
 void main()
 {
     if (kind == kind_sky) {
@@ -63,7 +76,7 @@ void main()
         return;
     }
 
-    vec4 tex = texture(albedo, vec3(in_uv, 0.0));
+    vec4 tex = sample_albedo();
     if (kind == kind_opaque) {
         out_color = vec4(to_linear(tex.rgb * light()), 1.0);
         return;

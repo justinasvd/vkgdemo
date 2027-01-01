@@ -11,6 +11,7 @@ layout(location = 2) in vec2 in_light_uv;
 layout(location = 3) in float in_light_step;
 layout(location = 4) in vec4 in_color;
 layout(location = 5) in uvec4 in_light_styles;
+layout(location = 6) in float in_wave;
 
 layout(location = 0) out vec2 out_uv;
 layout(location = 1) out vec2 out_light_uv;
@@ -19,9 +20,18 @@ layout(location = 3) out vec3 out_view_dir;
 layout(location = 4) flat out float out_light_step;
 layout(location = 5) flat out uvec4 out_light_styles;
 
+// Liquids sway sideways. The phase depends on the position, so that vertices which almost coincide
+// stay together.
+vec3 wave()
+{
+    const vec3 extent = vec3(4.0, 0.0, 5.0);
+    const float phase = dot(in_pos, vec3(0.011, 0.017, 0.013));
+    return extent * sin(wave_phase + phase) * in_wave;
+}
+
 void main()
 {
-    const vec3 pos = (transform * vec4(in_pos, 1.0)).xyz;
+    const vec3 pos = (transform * vec4(in_pos + wave(), 1.0)).xyz;
     gl_Position = view_proj * vec4(pos, 1.0);
     out_uv = in_uv;
     out_light_uv = in_light_uv;

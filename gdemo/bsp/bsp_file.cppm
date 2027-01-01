@@ -9,6 +9,7 @@ export module gdemo:bsp_file;
 
 import std;
 import glm;
+import :entity;
 
 /// @brief The file format of Genesis3D levels (GBSP version 15).
 /// @details A file is a sequence of chunks: type, element size and element count as 32-bit
@@ -101,12 +102,13 @@ static_assert(sizeof(node) == 44);
 export struct leaf {
     static constexpr std::int32_t solid = 1 << 0;
     static constexpr std::int32_t window = 1 << 1;
+    static constexpr std::int32_t wavy = 1 << 4; // A liquid, whose faces sway
     static constexpr std::int32_t clip = 1 << 6; // Solid, but nothing is drawn
 
     std::int32_t contents; // Flags
     glm::vec3 mins;
     glm::vec3 maxs;
-    std::int32_t first_face; // Into leaf_faces, which isn't read
+    std::int32_t first_face; // Into leaf_faces
     std::int32_t n_faces;
     std::int32_t first_portal;
     std::int32_t n_portals;
@@ -233,14 +235,13 @@ export struct sky {
 };
 static_assert(sizeof(sky) == 44);
 
-export using entity = std::map<std::string, std::string, std::less<>>;
-
 /// @brief The parts of a level that are needed to draw it, and to tell what is solid.
 /// @details All references between them are valid, and the nodes of each model form a tree.
 export struct file {
     std::vector<bsp::model> models; // At least one
     std::vector<bsp::node> nodes;
     std::vector<bsp::leaf> leafs;
+    std::vector<std::int32_t> leaf_faces;
     std::vector<bsp::leaf_side> leaf_sides;
     std::vector<bsp::plane> planes;
     std::vector<face> faces;
@@ -432,8 +433,12 @@ static void validate(const file& f)
               "node", i);
     }
     for (const auto [i, lf] : std::views::enumerate(f.leafs)) {
-        check(lf.n_sides == 0 || in_range(lf.first_side, lf.n_sides, f.leaf_sides.size()), "leaf",
-              i);
+        check((lf.n_sides == 0 || in_range(lf.first_side, lf.n_sides, f.leaf_sides.size())) &&
+                  (lf.n_faces == 0 || in_range(lf.first_face, lf.n_faces, f.leaf_faces.size())),
+              "leaf", i);
+    }
+    for (const auto [i, fc] : std::views::enumerate(f.leaf_faces)) {
+        check(in_range(fc, 1, f.faces.size()), "leaf face", i);
     }
     for (const auto [i, side] : std::views::enumerate(f.leaf_sides)) {
         check(in_range(side.plane, 1, f.planes.size()), "leaf side", i);
@@ -484,6 +489,9 @@ static void validate(const file& f)
             break;
         case chunk_type::leafs:
             c.read(bytes, f.leafs);
+            break;
+        case chunk_type::leaf_faces:
+            c.read(bytes, f.leaf_faces);
             break;
         case chunk_type::leaf_sides:
             c.read(bytes, f.leaf_sides);

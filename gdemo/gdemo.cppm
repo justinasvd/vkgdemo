@@ -10,6 +10,7 @@ export import :bsp_file;
 export import :camera;
 export import :debug_ui;
 export import :device;
+export import :entity;
 export import :fixed_timestep;
 export import :fly_controller;
 export import :frame_context;

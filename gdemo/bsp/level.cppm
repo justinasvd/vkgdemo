@@ -10,6 +10,7 @@ export module gdemo:level;
 import std;
 import glm;
 import :bsp_file;
+import :entity;
 import :pose;
 
 namespace gdemo
@@ -29,26 +30,17 @@ export struct level {
 [[nodiscard]] static std::optional<glm::vec3> parse_vec3(const bsp::entity& ent,
                                                          std::string_view key)
 {
-    const auto it = ent.find(key);
-    if (it == ent.end()) {
-        return std::nullopt;
-    }
-    std::istringstream in{it->second};
-    glm::vec3 v{};
-    return in >> v.x >> v.y >> v.z ? std::optional{v} : std::nullopt;
+    return bsp::numbers<3>(ent, key).transform(
+        [](const auto& v) { return glm::vec3{v[0], v[1], v[2]}; });
 }
 
 [[nodiscard]] static pose find_start(const bsp::file& file)
 {
-    const auto value = [](const bsp::entity& ent, std::string_view key) -> std::string_view {
-        const auto it = ent.find(key);
-        return it != ent.end() ? std::string_view{it->second} : std::string_view{};
-    };
     auto it = std::ranges::find(file.entities, "CameraStart1",
-                                [&](const bsp::entity& ent) { return value(ent, "%name%"); });
+                                [](const bsp::entity& ent) { return bsp::value(ent, "%name%"); });
     if (it == file.entities.end()) {
         it = std::ranges::find(file.entities, "CameraStart",
-                               [&](const bsp::entity& ent) { return value(ent, "classname"); });
+                               [](const bsp::entity& ent) { return bsp::value(ent, "classname"); });
     }
     if (it != file.entities.end()) {
         if (const auto origin = parse_vec3(*it, "origin")) {

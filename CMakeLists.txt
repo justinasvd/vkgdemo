@@ -120,6 +120,7 @@ target_link_libraries(imgui PUBLIC
 set(SOURCE_FILES
   gdemo/application.cppm
   gdemo/bsp/bsp_file.cppm
+  gdemo/bsp/entity.cppm
   gdemo/bsp/level.cppm
   gdemo/bsp/level_mesh.cppm
   gdemo/bsp/level_solids.cppm

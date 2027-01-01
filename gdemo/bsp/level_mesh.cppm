@@ -10,9 +10,22 @@ export module gdemo:level_mesh;
 import std;
 import glm;
 import :bsp_file;
+import :entity;
 
 namespace gdemo
 {
+
+/// @brief How a texture moves over its surfaces. Lengths are in repetitions of the texture.
+export struct texture_motion {
+    // A wave along each axis displaces the other one. Its length is that of the texture.
+    glm::vec2 sway{};       // Amplitude
+    glm::vec2 sway_speed{}; // In radians per second
+    glm::vec2 scroll{};     // Per second
+    // The average of two copies, one of which scrolls horizontally, the other one vertically
+    glm::vec2 flow{}; // Per second
+
+    bool operator==(const texture_motion&) const = default;
+};
 
 /// @brief A level, ready to be drawn.
 export struct level_mesh {
@@ -23,6 +36,7 @@ export struct level_mesh {
         float light_step = 0.0f; // From the lightmap of one style to that of the next one, in u
         std::array<std::uint8_t, 4> color{255, 255, 255, 255};
         std::array<std::uint8_t, 4> light_styles; // All no_style if there is no lightmap
+        float wave = 0.0f;                       // 1 if it sways in a liquid, otherwise 0
     };
 
     /// @brief RGBA texels: for every layer all of its mip levels, tightly packed.
@@ -35,6 +49,7 @@ export struct level_mesh {
         std::uint32_t layers = 1;
         std::vector<std::byte> texels;
         bool repeat = true;
+        texture_motion motion{};
     };
 
     struct batch {
@@ -224,6 +239,85 @@ private:
     return {channel(color.x), channel(color.y), channel(color.z)};
 }
 
+/// @return The motion of each texture of the file
+[[nodiscard]] static std::vector<texture_motion> find_motions(const bsp::file& file)
+{
+    std::vector<texture_motion> motions(file.textures.size());
+
+    // Entities give lengths in texels
+    const auto animate = [&](const bsp::entity& ent, std::string_view name_key, auto set) {
+        const std::string_view name = bsp::value(ent, name_key);
+        const auto it = std::ranges::find_if(file.textures, [name](const bsp::texture& tex) {
+            return bsp::same_name(tex.name(), name);
+        });
+        if (it == file.textures.end()) {
+            spdlog::warn("{} moves the texture '{}', which the level doesn't have",
+                         bsp::value(ent, "%name%"), name);
+            return;
+        }
+        set(motions[it - file.textures.begin()],
+            glm::vec2{static_cast<float>(it->width), static_cast<float>(it->height)});
+    };
+
+    for (const bsp::entity& ent : file.entities) {
+        const auto number = [&ent](std::string_view key) {
+            return bsp::numbers(ent, key).value_or(std::array{0.0f})[0];
+        };
+        const std::string_view type = bsp::value(ent, "classname");
+        if (type == "EM_Chaos") {
+            animate(ent, "AttachBmp", [&](texture_motion& motion, glm::vec2 size) {
+                // The entity has the distance between the extremes
+                motion.sway = glm::vec2{number("MaxXSway"), number("MaxYSway")} * 0.5f / size;
+                motion.sway_speed = {number("XStep"), number("YStep")};
+            });
+        } else if (type == "EM_Scroll") {
+            animate(ent, "TextureName", [&](texture_motion& motion, glm::vec2 size) {
+                motion.scroll = glm::vec2{number("XScroll"), number("YScroll")} / size;
+            });
+        } else if (type == "EM_Procedural" && bsp::value(ent, "ProceduralName") == "flow") {
+            animate(ent, "TextureName", [&](texture_motion& motion, glm::vec2 size) {
+                const auto speed =
+                    bsp::numbers<2>(ent, "Parameters").value_or(std::array{0.0f, 0.0f});
+                motion.flow = glm::vec2{speed[0], speed[1]} / size;
+            });
+        }
+    }
+    return motions;
+}
+
+/// @brief Finds the vertices that sway with a liquid.
+/// @return For each vertex of the file, whether it does
+[[nodiscard]] static std::vector<bool> find_wavy_vertices(const bsp::file& file)
+{
+    std::vector<bool> wavy_faces(file.faces.size());
+    for (const bsp::leaf& lf : file.leafs) {
+        if ((lf.contents & bsp::leaf::wavy) != 0 && lf.n_faces != 0) {
+            for (const std::int32_t i :
+                 std::span{file.leaf_faces}.subspan(lf.first_face, lf.n_faces)) {
+                wavy_faces[i] = true;
+            }
+        }
+    }
+
+    // A vertex that also belongs to a wall outside of the liquid has to stay, or a gap opens. The
+    // surface of the liquid may move, although its upper side isn't in a wavy leaf.
+    std::vector<bool> wavy(file.verts.size());
+    std::vector<bool> fixed(file.verts.size());
+    for (const auto [i, fc] : std::views::enumerate(file.faces)) {
+        if (!wavy_faces[i] && file.texinfos[fc.texinfo].has(bsp::surface_flags::translucent)) {
+            continue;
+        }
+        auto& mark = wavy_faces[i] ? wavy : fixed;
+        for (const std::int32_t v : std::span{file.vert_index}.subspan(fc.first_vert, fc.n_verts)) {
+            mark[v] = true;
+        }
+    }
+    for (std::size_t i = 0; i != wavy.size(); ++i) {
+        wavy[i] = wavy[i] && !fixed[i];
+    }
+    return wavy;
+}
+
 export [[nodiscard]] level_mesh build_level_mesh(const bsp::file& file)
 {
     using enum bsp::surface_flags;
@@ -259,6 +353,9 @@ export [[nodiscard]] level_mesh build_level_mesh(const bsp::file& file)
         }
     }
 
+    const std::vector<texture_motion> motions = find_motions(file);
+    const std::vector<bool> wavy_vertices = find_wavy_vertices(file);
+
     // Add textures when the first face needs them
     std::vector<std::optional<std::uint32_t>> texture_map(file.textures.size());
     const auto use_texture = [&](std::int32_t index) {
@@ -270,7 +367,8 @@ export [[nodiscard]] level_mesh build_level_mesh(const bsp::file& file)
                 level_mesh::texture{.name = std::string{src.name()},
                                .width = static_cast<std::uint32_t>(src.width),
                                .height = static_cast<std::uint32_t>(src.height),
-                               .mip_levels = bsp::texture::mip_levels});
+                               .mip_levels = bsp::texture::mip_levels,
+                               .motion = motions[index]});
             append_texels(file, src, tex.texels);
         }
         return *slot;
@@ -333,6 +431,7 @@ export [[nodiscard]] level_mesh build_level_mesh(const bsp::file& file)
                 .light_uv = {},
                 .light_styles = {bsp::face::no_style, bsp::face::no_style, bsp::face::no_style,
                                  bsp::face::no_style},
+                .wave = wavy_vertices[file.vert_index[fc.first_vert + i]] ? 1.0f : 0.0f,
             });
             if (has_lightmap) {
                 v.light_uv = atlas.uv(face_index, light_coord(distance[0], 0),
