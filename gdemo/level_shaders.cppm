@@ -16,6 +16,9 @@ alignas(std::uint32_t) inline constexpr unsigned char level_vert_code[] = {
 alignas(std::uint32_t) inline constexpr unsigned char level_frag_code[] = {
 #embed <level.frag.spv>
 };
+alignas(std::uint32_t) inline constexpr unsigned char mirror_frag_code[] = {
+#embed <mirror.frag.spv>
+};
 
 [[nodiscard]] inline std::span<const std::byte> level_vert() noexcept
 {
@@ -24,6 +27,10 @@ alignas(std::uint32_t) inline constexpr unsigned char level_frag_code[] = {
 [[nodiscard]] inline std::span<const std::byte> level_frag() noexcept
 {
     return std::as_bytes(std::span{level_frag_code});
+}
+[[nodiscard]] inline std::span<const std::byte> mirror_frag() noexcept
+{
+    return std::as_bytes(std::span{mirror_frag_code});
 }
 
 } // namespace gdemo::shaders

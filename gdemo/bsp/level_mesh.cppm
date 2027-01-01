@@ -58,6 +58,13 @@ export struct level_mesh {
         std::uint32_t first_index = 0;
         std::uint32_t index_count = 0;
         glm::vec3 center{}; // Of the face while its model is at rest, for the translucent ones
+        std::optional<std::uint32_t> mirror; // Index of the mirror that the face belongs to
+    };
+
+    /// @brief Mirror faces that share a reflection, because they lie in the same plane.
+    struct mirror {
+        std::uint32_t model = 0; // Index of a bsp::model
+        glm::vec4 plane{};       // The dot product with (p, 1) is the distance of p in front of it
     };
 
     // The vertices of every model are where they belong in the level while it is at rest
@@ -67,6 +74,7 @@ export struct level_mesh {
     std::size_t model_count = 0;
     std::vector<batch> opaque;      // One for each texture of a model
     std::vector<batch> translucent; // One for each face, because these have to be sorted
+    std::vector<mirror> mirrors;    // Their faces are among the translucent ones
 
     std::vector<texture> textures;
     texture lightmap;
@@ -318,6 +326,25 @@ private:
     return wavy;
 }
 
+/// @return The index of the mirror that a face belongs to. It is added if it isn't there yet.
+[[nodiscard]] static std::uint32_t use_mirror(std::vector<level_mesh::mirror>& mirrors,
+                                              const bsp::file& file, const bsp::face& fc,
+                                              std::uint32_t model)
+{
+    const bsp::plane& plane = file.planes[fc.plane];
+    const glm::vec4 front{plane.normal, -plane.dist};
+    const level_mesh::mirror mirror{.model = model, .plane = fc.plane_side != 0 ? -front : front};
+
+    const auto it = std::ranges::find_if(mirrors, [&](const level_mesh::mirror& m) {
+        return m.model == mirror.model && m.plane == mirror.plane;
+    });
+    if (it != mirrors.end()) {
+        return static_cast<std::uint32_t>(it - mirrors.begin());
+    }
+    mirrors.push_back(mirror);
+    return static_cast<std::uint32_t>(mirrors.size() - 1);
+}
+
 export [[nodiscard]] level_mesh build_level_mesh(const bsp::file& file)
 {
     using enum bsp::surface_flags;
@@ -389,6 +416,7 @@ export [[nodiscard]] level_mesh build_level_mesh(const bsp::file& file)
     for (const auto [face_index, fc] : std::views::enumerate(file.faces)) {
         const bsp::texinfo& ti = file.texinfos[fc.texinfo];
         const bool is_sky = ti.has(sky);
+        const bool is_mirror = ti.has(mirror) && !is_sky;
         if (fc.n_verts < 3 || (is_sky && !mesh.sky_texture)) {
             continue;
         }
@@ -446,14 +474,14 @@ export [[nodiscard]] level_mesh build_level_mesh(const bsp::file& file)
             } else if (!ti.has(full_bright) && (ti.has(gouraud) || ti.has(flat))) {
                 std::ranges::copy(to_unorm8(file.rgb_verts[fc.first_vert + i]), v.color.begin());
             }
-            if (ti.has(translucent)) {
+            if (ti.has(translucent) || is_mirror) {
                 v.color[3] = static_cast<std::uint8_t>(std::clamp(ti.alpha, 0.0f, 255.0f));
             }
             center += pos;
         }
 
         const std::uint32_t texture = is_sky ? *mesh.sky_texture : use_texture(ti.texture);
-        const bool blend = ti.has(translucent) && !is_sky;
+        const bool blend = (ti.has(translucent) && !is_sky) || is_mirror;
         const std::uint32_t model = model_of_face[face_index];
         auto& indices = blend ? translucent_indices : opaque[{model, texture}];
         if (blend) {
@@ -463,6 +491,8 @@ export [[nodiscard]] level_mesh build_level_mesh(const bsp::file& file)
                 .first_index = static_cast<std::uint32_t>(indices.size()),
                 .index_count = static_cast<std::uint32_t>(fc.n_verts - 2) * 3,
                 .center = center / static_cast<float>(fc.n_verts),
+                .mirror = is_mirror ? std::optional{use_mirror(mesh.mirrors, file, fc, model)}
+                                    : std::nullopt,
             });
         }
         for (std::uint32_t i = 2; std::cmp_less(i, fc.n_verts); ++i) {

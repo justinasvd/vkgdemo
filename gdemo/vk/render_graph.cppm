@@ -80,8 +80,10 @@ struct physical_buffer {
 class physical_image
 {
 public:
-    explicit physical_image(gpu_image img)
+    /// @param sampler Null if the image isn't sampled
+    physical_image(gpu_image img, vk::raii::Sampler sampler)
         : owned_(std::move(img))
+        , sampler_(std::move(sampler))
     {
         targets_.emplace_back(owned_->image(), owned_->view());
     }
@@ -104,6 +106,7 @@ public:
     {
         return targets_[owned_ ? 0 : image_index].second;
     }
+    [[nodiscard]] vk::Sampler sampler() const noexcept { return *sampler_; }
 
     // Frames in flight share the images owned by the graph, so the state carries over, and the
     // first barrier of a frame also orders it after the previous frame.
@@ -111,6 +114,7 @@ public:
 
 private:
     std::optional<gpu_image> owned_;
+    vk::raii::Sampler sampler_{nullptr};
     std::vector<std::pair<vk::Image, vk::ImageView>> targets_;
 };
 
@@ -398,6 +402,8 @@ protected:
 
     std::vector<vk::PushConstantRange> push_constant_ranges_;
 
+    std::function<bool()> condition_;
+
     using named_resource::named_resource;
 
 public:
@@ -431,6 +437,11 @@ public:
     {
         push_constant_ranges_.push_back(range);
     }
+
+    /// @brief Leaves this stage out of the frames for which `fn` returns false.
+    /// @details The images it would have written keep what they hold, which is nothing in
+    /// particular if no stage has written them yet. Its place in the order stays the same.
+    void set_condition(std::function<bool()> fn) { condition_ = std::move(fn); }
 };
 
 export class graphics_stage : public render_stage
@@ -462,7 +473,7 @@ public:
 
     /// @brief Sets a function that records the draw commands of this stage.
     /// @details It is called while rendering to the images that the stage writes, with the pipeline
-    /// and the vertex and index buffers bound.
+    /// and the vertex and index buffers bound. The scissor covers the images, and may be reduced.
     void set_on_record(
         std::function<void(const graphics_pass&, const vk::raii::CommandBuffer&)> fn)
     {
@@ -488,6 +499,16 @@ public:
         texture_bindings_.emplace_back(tex.index(), binding);
     }
 
+    /// @brief Samples what other stages have drawn, through `binding` in descriptor set 0. Implies
+    /// read().
+    /// @details Shaders see a sampler2D, which doesn't repeat. The image has to be created with
+    /// vk::ImageUsageFlagBits::eSampled.
+    void bind_texture(const image_version& img, std::uint32_t binding)
+    {
+        read(img);
+        image_bindings_.emplace_back(img.index(), binding);
+    }
+
     /// @brief Adds `tex` to the textures that draw calls can choose from. Implies read().
     /// @details They take turns at binding 0 of descriptor set 1, which demands a lot less of the
     /// device than an array of samplers.
@@ -498,6 +519,10 @@ public:
         materials_.push_back(tex.index());
         return static_cast<std::uint32_t>(materials_.size() - 1);
     }
+
+    /// @brief Which way the triangles turn that face the viewer. Clockwise by default; a reflection
+    /// needs the opposite.
+    void set_front_face(vk::FrontFace front) noexcept { front_face_ = front; }
 
     /// @brief Runs `sh` as part of the pipeline, which can have one shader of each type.
     /// @note `sh` must stay where it is for as long as the graph may be rebuilt.
@@ -512,7 +537,8 @@ public:
     [[nodiscard]] stage_descriptors build_descriptors(
         const device& dev, std::span<const buffer_resource> buffers,
         std::span<const physical_buffer> physical_buffers,
-        std::span<const physical_texture> physical_textures) const;
+        std::span<const physical_texture> physical_textures, std::span<const image_resource> images,
+        std::span<const physical_image> physical_images) const;
     [[nodiscard]] vk::raii::Pipeline build_graphics_pipeline(
         const device& dev, std::span<const buffer_resource> res, vk::Extent2D extent,
         vk::PipelineLayout layout, const attachment_formats& formats) const;
@@ -525,6 +551,7 @@ private:
 
     std::unordered_map<std::size_t, std::uint32_t> buffer_bindings_;
     std::vector<std::pair<std::size_t, std::uint32_t>> texture_bindings_;
+    std::vector<std::pair<std::size_t, std::uint32_t>> image_bindings_;
     std::vector<std::size_t> materials_;
     std::vector<vk::PipelineShaderStageCreateInfo> shaders_;
     vk::PipelineColorBlendAttachmentState blend_attachment_;
@@ -532,6 +559,7 @@ private:
     std::function<void(const graphics_pass&)> on_create_;
     std::function<void(const graphics_pass&, const vk::raii::CommandBuffer&)> on_record_;
     options options_ = options::none;
+    vk::FrontFace front_face_ = vk::FrontFace::eClockwise;
 };
 
 export constexpr bool operator&(graphics_stage::options lhs, graphics_stage::options rhs) noexcept
@@ -590,7 +618,8 @@ static constexpr vk::BufferUsageFlags descriptor_buffer_usage =
 stage_descriptors graphics_stage::build_descriptors(
     const device& dev, std::span<const buffer_resource> buffers,
     std::span<const physical_buffer> physical_buffers,
-    std::span<const physical_texture> physical_textures) const
+    std::span<const physical_texture> physical_textures, std::span<const image_resource> images,
+    std::span<const physical_image> physical_images) const
 {
     static constexpr vk::ShaderStageFlags shader_stages =
         vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment;
@@ -607,7 +636,7 @@ stage_descriptors graphics_stage::build_descriptors(
     std::vector<vk::DescriptorBufferInfo> buffer_infos;
     std::vector<vk::DescriptorImageInfo> image_infos;
     buffer_infos.reserve(buffer_bindings_.size());
-    image_infos.reserve(texture_bindings_.size() + materials_.size());
+    image_infos.reserve(texture_bindings_.size() + image_bindings_.size() + materials_.size());
     std::map<vk::DescriptorType, std::uint32_t> type_counts;
 
     const auto add_binding = [&](std::uint32_t binding, vk::DescriptorType type,
@@ -645,6 +674,18 @@ stage_descriptors graphics_stage::build_descriptors(
     for (const auto& [index, binding] : texture_bindings_) {
         add_binding(binding, vk::DescriptorType::eCombinedImageSampler,
                     &image_infos.emplace_back(image_info(index)), nullptr);
+    }
+    for (const auto& [index, binding] : image_bindings_) {
+        const physical_image& img = physical_images[index];
+        if (!img.sampler()) {
+            throw std::logic_error{std::format("Stage '{}' samples image '{}', which needs "
+                                               "eSampled usage, and can't be the swapchain's",
+                                               name(), images[index].name())};
+        }
+        add_binding(binding, vk::DescriptorType::eCombinedImageSampler,
+                    &image_infos.emplace_back(img.sampler(), img.view(0),
+                                              vk::ImageLayout::eShaderReadOnlyOptimal),
+                    nullptr);
     }
 
     stage_descriptors res;
@@ -740,6 +781,7 @@ vk::raii::Pipeline graphics_stage::build_graphics_pipeline(
                                     {
                                         .depth_test = has_option(options::depth_test),
                                         .depth_write = has_option(options::depth_write),
+                                        .front_face = front_face_,
                                     },
                                     name());
 }
@@ -1208,6 +1250,38 @@ void render_graph::instantiate(const device& dev, const swapchain& swapch)
     rebuild_swapchain_targets(dev, swapch);
 }
 
+/// @brief Creates the sampler for an image that stages draw to and sample.
+/// @return Null if the image is never sampled
+[[nodiscard]] static vk::raii::Sampler create_image_sampler(const device& dev,
+                                                            const image_resource& img)
+{
+    if (!(img.usage() & vk::ImageUsageFlagBits::eSampled)) {
+        return nullptr;
+    }
+    const vk::ImageAspectFlags aspect = image_aspect(img.format());
+    if (aspect == (vk::ImageAspectFlagBits::eDepth | vk::ImageAspectFlagBits::eStencil)) {
+        throw std::logic_error{std::format("Image '{}' can't be sampled, because it has both depth "
+                                           "and stencil",
+                                           img.name())};
+    }
+
+    // Not every device can filter depth
+    const vk::FormatFeatureFlags features =
+        dev.physical_device().getFormatProperties(img.format()).optimalTilingFeatures;
+    const bool can_filter{features & vk::FormatFeatureFlagBits::eSampledImageFilterLinear};
+    const vk::Filter filter = can_filter ? vk::Filter::eLinear : vk::Filter::eNearest;
+    return dev.named(dev.handle().createSampler(vk::SamplerCreateInfo{
+                         {},
+                         filter,
+                         filter,
+                         vk::SamplerMipmapMode::eNearest,
+                         vk::SamplerAddressMode::eClampToEdge,
+                         vk::SamplerAddressMode::eClampToEdge,
+                         vk::SamplerAddressMode::eClampToEdge,
+                     }),
+                     img.name());
+}
+
 void render_graph::rebuild_swapchain_targets(const device& dev, const swapchain& swapch)
 {
     auto& images = reset_runtime<image_resource>();
@@ -1226,14 +1300,15 @@ void render_graph::rebuild_swapchain_targets(const device& dev, const swapchain&
             throw std::logic_error{std::format("{} has undefined format", img.name())};
         }
         images.emplace_back(gpu_image{dev, img.format(), img.usage(), vk::SampleCountFlagBits::e1,
-                                      swapch.extent(), img.name()});
+                                      swapch.extent(), img.name()},
+                            create_image_sampler(dev, img));
     }
 
     auto& passes = reset_runtime<graphics_stage>();
     for (const graphics_stage& stage : nodes<graphics_stage>()) {
         auto descriptors =
             stage.build_descriptors(dev, nodes<buffer_resource>(), runtime<buffer_resource>(),
-                                    runtime<texture_resource>());
+                                    runtime<texture_resource>(), nodes<image_resource>(), images);
         auto layout = stage.build_pipeline_layout(dev, descriptors.layouts);
         graphics_pass& pass =
             passes.emplace_back(std::move(descriptors), std::move(layout),
@@ -1414,6 +1489,7 @@ void render_graph::record_stage(std::size_t index, std::uint32_t image_index,
 
     if (*pass.pipe) {
         cmd_buf.bindPipeline(vk::PipelineBindPoint::eGraphics, *pass.pipe);
+        cmd_buf.setScissor(0, vk::Rect2D{{}, pass.extent});
     }
     if (pass.descriptors.resources) {
         cmd_buf.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pass.layout, 0,
@@ -1456,6 +1532,10 @@ void render_graph::render(const device& dev, std::uint32_t image_index, frame_co
     }
 
     for (std::size_t index : order_) {
+        const graphics_stage& stage = nodes<graphics_stage>()[index];
+        if (stage.condition_ && !stage.condition_()) {
+            continue;
+        }
         record_stage(index, image_index, frame.commands());
     }
 

@@ -12,6 +12,7 @@ namespace gdemo
 export struct pipeline_options {
     bool depth_test = false;
     bool depth_write = false;
+    vk::FrontFace front_face = vk::FrontFace::eClockwise;
 };
 
 /// @brief The formats of what a pipeline draws to.
@@ -29,7 +30,8 @@ export struct attachment_formats {
 
 /// @brief Creates a pipeline for dynamic rendering that draws triangles.
 /// @param blend_attachment Applies to all the color attachments
-/// @param extent Fixed, so the pipeline has to be recreated when the size changes
+/// @param extent Fixed, so the pipeline has to be recreated when the size changes. The scissor is
+/// dynamic.
 /// @param name Shown by debuggers
 [[nodiscard]] vk::raii::Pipeline create_graphics_pipeline(
     const device& dev, std::span<const vk::VertexInputAttributeDescription> attribute_bindings,
@@ -66,7 +68,7 @@ export struct attachment_formats {
         false,
         vk::PolygonMode::eFill,
         vk::CullModeFlagBits::eBack,
-        vk::FrontFace::eClockwise,
+        opts.front_face,
         {},
         {},
         {},
@@ -94,19 +96,17 @@ export struct attachment_formats {
         blend_attachments.data(),
     };
 
-    const vk::Rect2D scissor{
-        {},
-        extent,
-    };
-
     const vk::Viewport viewport{
         0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height),
         0.0f, 1.0f,
     };
 
     const vk::PipelineViewportStateCreateInfo viewport_state{
-        {}, 1, &viewport, 1, &scissor,
+        {}, 1, &viewport, 1, nullptr,
     };
+
+    static constexpr vk::DynamicState dynamic_scissor = vk::DynamicState::eScissor;
+    const vk::PipelineDynamicStateCreateInfo dynamic_state{{}, 1, &dynamic_scissor};
 
     const vk::PipelineRenderingCreateInfo rendering_ci = formats.create_info();
     const vk::GraphicsPipelineCreateInfo pipeline_ci{
@@ -121,7 +121,7 @@ export struct attachment_formats {
         &multisample_state,
         &depth_stencil,
         &blend_state,
-        nullptr,
+        &dynamic_state,
         pipeline_layout,
         nullptr, // No render pass
         0,

@@ -33,6 +33,7 @@ void main()
 {
     const vec3 pos = (transform * vec4(in_pos + wave(), 1.0)).xyz;
     gl_Position = view_proj * vec4(pos, 1.0);
+    gl_ClipDistance[0] = dot(clip_plane, vec4(pos, 1.0));
     out_uv = in_uv;
     out_light_uv = in_light_uv;
     out_color = in_color;

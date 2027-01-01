@@ -28,9 +28,10 @@ struct frame_uniforms {
     glm::vec4 eye;
     glm::mat3x4 sky_rotation; // A mat3, which has padded columns
     std::array<glm::vec4, light_style_count / 4> light_styles;
+    glm::vec4 clip_plane;
     float wave_phase;
 };
-static_assert(sizeof(frame_uniforms) == 180);
+static_assert(sizeof(frame_uniforms) == 196);
 
 /// @brief Where a texture_motion is at some point in time.
 struct texture_shift {
@@ -90,7 +91,19 @@ public:
 private:
     void build_graph();
     void update_frame_uniforms(const frame_view& view);
-    void draw_level(const graphics_pass& pass, const vk::raii::CommandBuffer& cmd_buf);
+    /// @brief Finds the mirror to reflect in this frame, which is the nearest one in view.
+    /// @details There is only one image for reflections. Other mirrors just show their texture.
+    [[nodiscard]] std::optional<std::uint32_t> find_visible_mirror() const;
+
+    /// @return A rectangle in pixels around all the faces of a mirror
+    [[nodiscard]] vk::Rect2D screen_bounds(std::uint32_t mirror) const;
+
+    void draw_batch(const graphics_pass& pass, const vk::raii::CommandBuffer& cmd_buf,
+                    const level_mesh::batch& batch, draw_constants::surface kind) const;
+    /// @brief Draws everything but the mirror that reflects in this frame.
+    void draw_level(const graphics_pass& pass, const vk::raii::CommandBuffer& cmd_buf,
+                    glm::vec3 eye);
+    void draw_mirror(const graphics_pass& pass, const vk::raii::CommandBuffer& cmd_buf) const;
 
     /// @return ``false`` if the window has no area to draw on
     bool recreate_swapchain(unsigned int width, unsigned int height);
@@ -110,14 +123,19 @@ private:
     // The graph refers to them, so they must outlive it
     shader level_vert_;
     shader level_frag_;
+    shader mirror_frag_;
     debug_ui ui_;
     render_graph graph_;
     node_handle<buffer_resource> frame_uniform_buffer_;
+    node_handle<buffer_resource> reflection_uniform_buffer_;
 
     level_mesh mesh_;
     std::span<const glm::mat4> model_transforms_; // For draw_level(); only valid during draw()
     std::vector<texture_shift> texture_shifts_;   // For draw_level(), one for each texture
     frame_uniforms uniforms_{};
+    frame_uniforms reflection_uniforms_{}; // As seen from the mirrored camera
+    std::optional<std::uint32_t> mirror_;  // The one to reflect in this frame
+    vk::Rect2D mirror_bounds_;             // Where it is on the screen
 
     present_policy present_policy_;
     bool swapchain_stale_ = false; // Recreate it before the next frame
@@ -145,6 +163,14 @@ private:
     return ext;
 }
 
+/// @brief Adds what the shaders need.
+[[nodiscard]] static vk::PhysicalDeviceFeatures with_shader_features(
+    vk::PhysicalDeviceFeatures features) noexcept
+{
+    features.shaderClipDistance = true;
+    return features;
+}
+
 static constexpr std::array<const char* const, 1> required_device_extensions = {
     vk::KHRSwapchainExtensionName,
 };
@@ -161,7 +187,8 @@ renderer::renderer(const std::string& title, level_mesh mesh, unsigned int width
 
     , surface_(window_, instance_)
 
-    , device_(instance_, surface_, required_device_extensions, required_features, gpu_index)
+    , device_(instance_, surface_, required_device_extensions,
+              with_shader_features(required_features), gpu_index)
 
     , frames_{frame_context{device_}, frame_context{device_}}
 
@@ -169,9 +196,13 @@ renderer::renderer(const std::string& title, level_mesh mesh, unsigned int width
 
     , level_vert_(device_, vk::ShaderStageFlagBits::eVertex, "level.vert", shaders::level_vert())
     , level_frag_(device_, vk::ShaderStageFlagBits::eFragment, "level.frag", shaders::level_frag())
+    , mirror_frag_(device_, vk::ShaderStageFlagBits::eFragment, "mirror.frag",
+                   shaders::mirror_frag())
     , ui_(window_, instance_, device_, frames_in_flight)
     , frame_uniform_buffer_(
           graph_.add<buffer_resource>("frame uniforms", vk::BufferUsageFlagBits::eUniformBuffer))
+    , reflection_uniform_buffer_(graph_.add<buffer_resource>(
+          "reflection uniforms", vk::BufferUsageFlagBits::eUniformBuffer))
 
     , mesh_(std::move(mesh))
     , present_policy_(policy)
@@ -194,8 +225,10 @@ void renderer::build_graph()
         graph_.add<image_resource>("depth buffer", vk::ImageUsageFlagBits::eDepthStencilAttachment);
     depth_buffer->format(vk::Format::eD32Sfloat);
 
-    // Tells the graph the size; draw() fills it in
+    // Tells the graph the size; draw() fills them in
     frame_uniform_buffer_->schedule_upload(std::span<const frame_uniforms>{&uniforms_, 1});
+    reflection_uniform_buffer_->schedule_upload(
+        std::span<const frame_uniforms>{&reflection_uniforms_, 1});
 
     auto vertices =
         graph_.add<buffer_resource>("level vertices", vk::BufferUsageFlagBits::eVertexBuffer);
@@ -215,55 +248,104 @@ void renderer::build_graph()
         graph_.add<buffer_resource>("level indices", vk::BufferUsageFlagBits::eIndexBuffer);
     indices->schedule_upload(std::span<const std::uint32_t>{mesh_.indices});
 
-    auto stage = graph_.add<graphics_stage>("level");
-    stage->set_options(graphics_stage::options::depth_test | graphics_stage::options::depth_write);
-    const image_version level_drawn = stage->write(back_buffer, load_op::clear);
-    stage->write(depth_buffer, load_op::clear);
-    stage->read(vertices);
-    stage->bind_buffer(vertices, 0);
-    stage->read(indices);
-    stage->read(frame_uniform_buffer_);
-    stage->bind_buffer(frame_uniform_buffer_, 0);
+    // What all the stages share that draw any part of the level
+    const auto set_up = [&](node_handle<graphics_stage>& stage,
+                            const node_handle<buffer_resource>& uniforms, const shader& frag) {
+        stage->set_options(graphics_stage::options::depth_test |
+                           graphics_stage::options::depth_write);
+        stage->read(vertices);
+        stage->bind_buffer(vertices, 0);
+        stage->read(indices);
+        stage->read(uniforms);
+        stage->bind_buffer(uniforms, 0);
 
-    const auto add_texture = [this](level_mesh::texture& src, auto use) {
-        auto tex = graph_.add<texture_resource>(src.name, vk::Format::eR8G8B8A8Unorm,
-                                                vk::Extent2D{src.width, src.height}, src.mip_levels,
-                                                src.layers);
-        tex->address_mode(src.repeat ? vk::SamplerAddressMode::eRepeat
-                                     : vk::SamplerAddressMode::eClampToEdge);
-        tex->schedule_upload(std::move(src.texels));
-        use(tex);
+        // One pipeline draws everything: opaque surfaces have an alpha of 1, and translucent ones
+        // are sorted, so they may write depth
+        stage->set_blend_attachment({
+            true,
+            vk::BlendFactor::eOne,
+            vk::BlendFactor::eOneMinusSrcAlpha,
+            vk::BlendOp::eAdd,
+            vk::BlendFactor::eOne,
+            vk::BlendFactor::eOneMinusSrcAlpha,
+            vk::BlendOp::eAdd,
+        });
+        stage->add_push_constant_range({
+            vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment,
+            0,
+            sizeof(draw_constants),
+        });
+        stage->add_shader(level_vert_);
+        stage->add_shader(frag);
     };
-    add_texture(mesh_.lightmap, [&](const auto& tex) { stage->bind_texture(tex, 1); });
-    for (level_mesh::texture& src : mesh_.textures) {
-        // Materials are numbered like the textures
-        add_texture(src, [&](const auto& tex) { stage->add_material(tex); });
+    const auto add_textures = [this](auto&... stages) {
+        const auto add = [this](level_mesh::texture& src, auto use) {
+            auto tex = graph_.add<texture_resource>(src.name, vk::Format::eR8G8B8A8Unorm,
+                                                    vk::Extent2D{src.width, src.height},
+                                                    src.mip_levels, src.layers);
+            tex->address_mode(src.repeat ? vk::SamplerAddressMode::eRepeat
+                                         : vk::SamplerAddressMode::eClampToEdge);
+            tex->schedule_upload(std::move(src.texels));
+            use(tex);
+        };
+        add(mesh_.lightmap, [&](const auto& tex) { (stages->bind_texture(tex, 1), ...); });
+        for (level_mesh::texture& src : mesh_.textures) {
+            // Materials are numbered like the textures
+            add(src, [&](const auto& tex) { (stages->add_material(tex), ...); });
+        }
+    };
+
+    auto stage = graph_.add<graphics_stage>("level");
+    set_up(stage, frame_uniform_buffer_, level_frag_);
+    stage->set_on_record([this](const graphics_pass& pass, const vk::raii::CommandBuffer& cmd_buf) {
+        draw_level(pass, cmd_buf, uniforms_.eye);
+    });
+
+    image_version back = back_buffer;
+    image_version depth = depth_buffer;
+    if (mesh_.mirrors.empty()) {
+        add_textures(stage);
+        back = stage->write(back, load_op::clear);
+        stage->write(depth, load_op::clear);
+    } else {
+        // First the level as the mirror shows it, then the mirror with this image on it, and then
+        // the level around it
+        auto reflection =
+            graph_.add<image_resource>("reflection", vk::ImageUsageFlagBits::eColorAttachment |
+                                                         vk::ImageUsageFlagBits::eSampled);
+        reflection->format(vk::Format::eR8G8B8A8Srgb);
+
+        auto reflection_stage = graph_.add<graphics_stage>("reflection");
+        set_up(reflection_stage, reflection_uniform_buffer_, level_frag_);
+        reflection_stage->set_front_face(vk::FrontFace::eCounterClockwise);
+        const image_version reflection_drawn =
+            reflection_stage->write(reflection, load_op::clear);
+        depth = reflection_stage->write(depth, load_op::clear);
+        reflection_stage->set_condition([this] { return mirror_.has_value(); });
+        reflection_stage->set_on_record(
+            [this](const graphics_pass& pass, const vk::raii::CommandBuffer& cmd_buf) {
+                // Nothing else of it shows, so this saves most of the shading
+                cmd_buf.setScissor(0, mirror_bounds_);
+                draw_level(pass, cmd_buf, reflection_uniforms_.eye);
+            });
+
+        auto mirror_stage = graph_.add<graphics_stage>("mirror");
+        set_up(mirror_stage, frame_uniform_buffer_, mirror_frag_);
+        mirror_stage->bind_texture(reflection_drawn, 2);
+        back = mirror_stage->write(back, load_op::clear);
+        depth = mirror_stage->write(depth, load_op::clear);
+        mirror_stage->set_on_record(
+            [this](const graphics_pass& pass, const vk::raii::CommandBuffer& cmd_buf) {
+                draw_mirror(pass, cmd_buf);
+            });
+
+        add_textures(stage, reflection_stage, mirror_stage);
+        back = stage->write(back, load_op::load);
+        stage->write(depth, load_op::load);
     }
 
-    // One pipeline draws everything: opaque surfaces have an alpha of 1, and translucent ones are
-    // sorted, so they may write depth
-    stage->set_blend_attachment({
-        true,
-        vk::BlendFactor::eOne,
-        vk::BlendFactor::eOneMinusSrcAlpha,
-        vk::BlendOp::eAdd,
-        vk::BlendFactor::eOne,
-        vk::BlendFactor::eOneMinusSrcAlpha,
-        vk::BlendOp::eAdd,
-    });
-    stage->add_push_constant_range({
-        vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment,
-        0,
-        sizeof(draw_constants),
-    });
-    stage->add_shader(level_vert_);
-    stage->add_shader(level_frag_);
-    stage->set_on_record([this](const graphics_pass& pass, const vk::raii::CommandBuffer& cmd_buf) {
-        draw_level(pass, cmd_buf);
-    });
-
     auto overlay = graph_.add<graphics_stage>("debug ui");
-    overlay->write(level_drawn, load_op::load);
+    overlay->write(back, load_op::load);
     overlay->set_on_create(
         [this](const graphics_pass& pass) { ui_.create_pipeline(pass.formats.create_info()); });
     overlay->set_on_record(
@@ -332,6 +414,19 @@ void renderer::set_fullscreen(bool fullscreen)
     };
 }
 
+/// @return `plane` after everything has moved by `transform`, with a normal of length 1
+[[nodiscard]] static glm::vec4 transform_plane(const glm::mat4& transform, glm::vec4 plane) noexcept
+{
+    const glm::vec4 res = glm::transpose(glm::inverse(transform)) * plane;
+    return res / glm::length(glm::vec3{res});
+}
+
+/// @return The matrix that swaps the two sides of `plane`, whose normal has length 1
+[[nodiscard]] static glm::mat4 reflection(glm::vec4 plane) noexcept
+{
+    return glm::mat4{1.0f} - 2.0f * glm::outerProduct(glm::vec4{glm::vec3{plane}, 0.0f}, plane);
+}
+
 void renderer::update_frame_uniforms(const frame_view& view)
 {
     const auto [width, height] = swapchain_.extent();
@@ -352,34 +447,130 @@ void renderer::update_frame_uniforms(const frame_view& view)
     uniforms_.wave_phase =
         2.0f * std::numbers::pi_v<float> * std::fmod(view.time / wave_period, 1.0f);
 
+    uniforms_.clip_plane = glm::vec4{0.0f, 0.0f, 0.0f, 1.0f}; // Everything is in front of it
     frame_uniform_buffer_->schedule_upload(std::span<const frame_uniforms>{&uniforms_, 1});
+
+    mirror_ = find_visible_mirror();
+    if (mirror_) {
+        const level_mesh::mirror& mirror = mesh_.mirrors[*mirror_];
+        const glm::vec4 plane = transform_plane(model_transforms_[mirror.model], mirror.plane);
+        const glm::mat4 reflect = reflection(plane);
+        mirror_bounds_ = screen_bounds(*mirror_);
+        reflection_uniforms_ = uniforms_;
+        reflection_uniforms_.view_proj = uniforms_.view_proj * reflect;
+        reflection_uniforms_.eye = reflect * uniforms_.eye;
+        reflection_uniforms_.clip_plane = plane;
+        reflection_uniform_buffer_->schedule_upload(
+            std::span<const frame_uniforms>{&reflection_uniforms_, 1});
+    }
 }
 
-void renderer::draw_level(const graphics_pass& pass, const vk::raii::CommandBuffer& cmd_buf)
+std::optional<std::uint32_t> renderer::find_visible_mirror() const
 {
-    const auto draw = [&](const level_mesh::batch& batch, draw_constants::surface kind) {
-        pass.bind_material(cmd_buf, batch.texture);
-        cmd_buf.pushConstants<draw_constants>(
-            *pass.layout, vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, 0,
-            draw_constants{model_transforms_[batch.model], texture_shifts_[batch.texture], kind});
-        cmd_buf.drawIndexed(batch.index_count, 1, batch.first_index, 0, 0);
-    };
+    const glm::vec3 eye{uniforms_.eye};
 
+    std::optional<std::uint32_t> nearest;
+    float min_distance = std::numeric_limits<float>::max();
+    for (const level_mesh::batch& batch : mesh_.translucent) {
+        if (!batch.mirror) {
+            continue;
+        }
+        const glm::mat4& transform = model_transforms_[batch.model];
+        const glm::vec4 plane = transform_plane(transform, mesh_.mirrors[*batch.mirror].plane);
+        const float distance =
+            glm::distance(glm::vec3{transform * glm::vec4{batch.center, 1.0f}}, eye);
+        if (distance >= min_distance || glm::dot(plane, uniforms_.eye) <= 0.0f) {
+            continue;
+        }
+
+        // It is out of view if all of it is beyond one side of the view frustum
+        const glm::mat4 to_clip = uniforms_.view_proj * transform;
+        unsigned int beyond = ~0u;
+        for (const std::uint32_t i :
+             std::span{mesh_.indices}.subspan(batch.first_index, batch.index_count)) {
+            const glm::vec4 p = to_clip * glm::vec4{mesh_.vertices[i].pos, 1.0f};
+            beyond &= (p.x < -p.w) << 0 | (p.x > p.w) << 1 | (p.y < -p.w) << 2 |
+                      (p.y > p.w) << 3 | (p.z < 0.0f) << 4;
+        }
+        if (beyond == 0) {
+            nearest = batch.mirror;
+            min_distance = distance;
+        }
+    }
+    return nearest;
+}
+
+vk::Rect2D renderer::screen_bounds(std::uint32_t mirror) const
+{
+    const auto [width, height] = swapchain_.extent();
+    const glm::vec2 size{static_cast<float>(width), static_cast<float>(height)};
+
+    glm::vec2 min = size;
+    glm::vec2 max{0.0f};
+    for (const level_mesh::batch& batch : mesh_.translucent) {
+        if (batch.mirror != mirror) {
+            continue;
+        }
+        const glm::mat4 to_clip = uniforms_.view_proj * model_transforms_[batch.model];
+        for (const std::uint32_t i :
+             std::span{mesh_.indices}.subspan(batch.first_index, batch.index_count)) {
+            const glm::vec4 p = to_clip * glm::vec4{mesh_.vertices[i].pos, 1.0f};
+            if (p.z < 0.0f) {
+                // Clipping at the near plane makes corners of its own
+                return {{}, {width, height}};
+            }
+            const glm::vec2 pixel = (glm::vec2{p} / p.w * 0.5f + 0.5f) * size;
+            min = glm::min(min, pixel);
+            max = glm::max(max, pixel);
+        }
+    }
+    // One more pixel on each side makes up for rounding
+    const glm::ivec2 first{glm::clamp(glm::floor(min) - 1.0f, glm::vec2{0.0f}, size)};
+    const glm::ivec2 last{glm::clamp(glm::ceil(max) + 1.0f, glm::vec2{0.0f}, size)};
+    const glm::uvec2 extent{last - first};
+    return {{first.x, first.y}, {extent.x, extent.y}};
+}
+
+void renderer::draw_batch(const graphics_pass& pass, const vk::raii::CommandBuffer& cmd_buf,
+                          const level_mesh::batch& batch, draw_constants::surface kind) const
+{
+    pass.bind_material(cmd_buf, batch.texture);
+    cmd_buf.pushConstants<draw_constants>(
+        *pass.layout, vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, 0,
+        draw_constants{model_transforms_[batch.model], texture_shifts_[batch.texture], kind});
+    cmd_buf.drawIndexed(batch.index_count, 1, batch.first_index, 0, 0);
+}
+
+void renderer::draw_mirror(const graphics_pass& pass, const vk::raii::CommandBuffer& cmd_buf) const
+{
+    for (const level_mesh::batch& batch : mesh_.translucent) {
+        if (mirror_ && batch.mirror == mirror_) {
+            draw_batch(pass, cmd_buf, batch, draw_constants::surface::translucent);
+        }
+    }
+}
+
+void renderer::draw_level(const graphics_pass& pass, const vk::raii::CommandBuffer& cmd_buf,
+                          glm::vec3 eye)
+{
     for (const level_mesh::batch& batch : mesh_.opaque) {
-        draw(batch, batch.texture == mesh_.sky_texture ? draw_constants::surface::sky
-                                                       : draw_constants::surface::opaque);
+        draw_batch(pass, cmd_buf, batch,
+                   batch.texture == mesh_.sky_texture ? draw_constants::surface::sky
+                                                      : draw_constants::surface::opaque);
     }
 
     // Blending needs the farthest ones first
     std::ranges::sort(mesh_.translucent, std::greater{},
-                      [&, eye = glm::vec3{uniforms_.eye}](const level_mesh::batch& batch) {
+                      [&](const level_mesh::batch& batch) {
                           const glm::vec4 center{batch.center, 1.0f};
                           const glm::vec3 d =
                               glm::vec3{model_transforms_[batch.model] * center} - eye;
                           return glm::dot(d, d);
                       });
     for (const level_mesh::batch& batch : mesh_.translucent) {
-        draw(batch, draw_constants::surface::translucent);
+        if (!mirror_ || batch.mirror != mirror_) {
+            draw_batch(pass, cmd_buf, batch, draw_constants::surface::translucent);
+        }
     }
 }
 

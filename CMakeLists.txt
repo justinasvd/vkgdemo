@@ -155,6 +155,7 @@ set(SHADER_FILES
   shaders/debug_ui.frag
   shaders/level.frag
   shaders/level.vert
+  shaders/mirror.frag
 )
 set(SHADER_BINARY_DIR ${CMAKE_CURRENT_BINARY_DIR}/shaders)
 file(MAKE_DIRECTORY ${SHADER_BINARY_DIR})

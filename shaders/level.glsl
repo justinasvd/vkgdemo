@@ -9,6 +9,7 @@ layout(set = 0, binding = 0, std140) uniform frame_uniforms
     vec4 eye;
     mat3 sky_rotation;
     vec4 light_styles[3]; // Intensities of the 12 styles
+    vec4 clip_plane;      // Hides what is behind it
     float wave_phase;
 };
 

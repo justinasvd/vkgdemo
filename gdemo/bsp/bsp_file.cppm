@@ -180,7 +180,7 @@ export struct texinfo {
     std::uint32_t flags;
     float face_light;
     float reflective_scale;
-    float alpha; // 0 to 255, for translucent surfaces
+    float alpha; // 0 to 255, for translucent surfaces and mirrors
     float mip_map_bias;
     std::int32_t texture;
 
@@ -404,6 +404,7 @@ static void validate(const file& f)
     for (const auto [i, fc] : std::views::enumerate(f.faces)) {
         check(in_range(fc.first_vert, fc.n_verts, f.vert_index.size()) &&
                   in_range(fc.first_vert, fc.n_verts, f.rgb_verts.size()) &&
+                  in_range(fc.plane, 1, f.planes.size()) &&
                   in_range(fc.texinfo, 1, f.texinfos.size()),
               "face", i);
         if (fc.light_offset < 0) {
