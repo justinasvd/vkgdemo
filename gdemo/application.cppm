@@ -18,6 +18,7 @@ import :fixed_timestep;
 import :fly_controller;
 import :frame_rate;
 import :physics;
+import :stage_time;
 import :walk_controller;
 
 namespace gdemo
@@ -83,7 +84,7 @@ private:
     static constexpr float ui_margin = 10.0f; // From the edges of the window
 
     void show_frame_rate() const;
-    void show_walk_settings();
+    void show_settings();
 
     static constexpr std::chrono::milliseconds tick{8};
 
@@ -93,6 +94,7 @@ private:
     std::vector<glm::mat4> model_transforms_;
     physics_world physics_;
     walk_settings walk_settings_;
+    picture_settings picture_settings_;
     std::variant<fly_controller, walk_controller> controller_; // Refers to the two above
     fixed_timestep timestep_{tick};
     clock::duration time_{0}; // In the world, which stands still during a pause
@@ -155,7 +157,7 @@ void application::render_frame(const move_input& input)
 
     const auto now = clock::now();
     const auto frame_time = now - std::exchange(last_frame_, now);
-    frame_rate_.add_frame(frame_time);
+    frame_rate_.add_frame(frame_time, renderer_.stage_times());
 
     // Don't jump ahead after a long frame
     static constexpr clock::duration max_elapsed = std::chrono::milliseconds{100};
@@ -167,12 +169,13 @@ void application::render_frame(const move_input& input)
     });
     ui().build([this] {
         show_frame_rate();
-        show_walk_settings();
+        show_settings();
     });
     renderer_.draw({.eye = {.viewpoint = std::visit(
                                 [t](const auto& c) { return c.interpolated(t); }, controller_)},
                     .time = time_,
-                    .model_transforms = model_transforms_});
+                    .model_transforms = model_transforms_,
+                    .picture = picture_settings_});
 }
 
 void application::show_frame_rate() const
@@ -186,11 +189,30 @@ void application::show_frame_rate() const
     ImGui::SetNextWindowPos({right, ui_margin}, ImGuiCond_Always, {1.0f, 0.0f});
     ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(0, 255, 0, 255));
     if (ImGui::Begin("Frame rate", nullptr, flags)) {
-        // Right-aligned, in a column that is wide enough for most values
-        const float end = ImGui::GetCursorPosX() + ImGui::CalcTextSize("000.00 ms").x;
-        const auto line = [end](const std::string& text) {
-            ImGui::SetCursorPosX(end - ImGui::CalcTextSize(text.c_str()).x);
-            ImGui::TextUnformatted(text.c_str());
+        const auto width = [](std::string_view text) {
+            return ImGui::CalcTextSize(text.data(), text.data() + text.size()).x;
+        };
+        const auto write = [](std::string_view text) {
+            ImGui::TextUnformatted(text.data(), text.data() + text.size());
+        };
+        const auto stages = frame_rate_.stage_times();
+
+        // Right-aligned, in a column that is wide enough for most values. The names of the stages
+        // go to the left of it.
+        float names = 0.0f;
+        for (const stage_time& s : stages) {
+            names = std::max(names, width(s.stage) + width("  "));
+        }
+        const float begin = ImGui::GetCursorPosX();
+        const float end = begin + names + width("000.00 ms");
+        const auto line = [&](std::string_view text) {
+            ImGui::SetCursorPosX(end - width(text));
+            write(text);
+        };
+        const auto gpu_line = [&](std::string_view name, std::chrono::duration<double> time) {
+            write(name);
+            ImGui::SameLine();
+            line(std::format("{:.2f} ms", 1000.0 * time.count()));
         };
         if (const auto frame_time = frame_rate_.frame_time()) {
             line(std::format("{:.0f} FPS", 1.0 / frame_time->count()));
@@ -198,12 +220,21 @@ void application::show_frame_rate() const
         } else {
             line("Measuring");
         }
+        if (!stages.empty()) {
+            ImGui::Separator();
+            const auto times = stages | std::views::transform(&stage_time::time);
+            gpu_line("GPU", std::ranges::fold_left(times, std::chrono::duration<double>{},
+                                                   std::plus{}));
+            for (const stage_time& s : stages) {
+                gpu_line(s.stage, s.time);
+            }
+        }
     }
     ImGui::End();
     ImGui::PopStyleColor();
 }
 
-void application::show_walk_settings()
+void application::show_settings()
 {
     ImGui::SetNextWindowPos({ui_margin, ui_margin}, ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowCollapsed(true, ImGuiCond_FirstUseEver);
@@ -227,6 +258,19 @@ void application::show_walk_settings()
         slider("Running speed", s.run_speed, 0.0f, 2000.0f);
         if (ImGui::Button("Reset")) {
             s = {};
+        }
+
+        ImGui::SeparatorText("Picture");
+        picture_settings& p = picture_settings_;
+        ImGui::SliderFloat("Exposure", &p.exposure, -4.0f, 4.0f, "%+.1f EV",
+                           ImGuiSliderFlags_AlwaysClamp);
+        float percent = 100.0f * p.bloom;
+        if (ImGui::SliderFloat("Bloom", &percent, 0.0f, 50.0f, "%.0f%%",
+                               ImGuiSliderFlags_AlwaysClamp)) {
+            p.bloom = percent / 100.0f;
+        }
+        if (ImGui::Button("Reset##picture")) {
+            p = {};
         }
     }
     ImGui::End();

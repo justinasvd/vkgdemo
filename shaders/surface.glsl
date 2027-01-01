@@ -12,16 +12,12 @@ layout(location = 2) in vec4 in_color;
 layout(location = 3) in vec3 in_view_dir;
 layout(location = 4) flat in float in_light_step;
 layout(location = 5) flat in uvec4 in_light_styles;
+layout(location = 6) flat in float in_glow;
 
 const uint no_style = 255;
 
 // The level was lit for a display without color management, so the math is done on sRGB values, and
-// only the result is made linear.
-vec3 to_linear(vec3 c)
-{
-    return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), greaterThan(c, vec3(0.04045)));
-}
-
+// only the result is made linear. Several lights together can be brighter than 1.
 vec3 light()
 {
     if (in_light_styles[0] == no_style) {
@@ -33,7 +29,7 @@ vec3 light()
         const vec2 uv = in_light_uv + vec2(float(i) * in_light_step, 0.0);
         sum += textureLod(lightmaps, vec3(uv, 0.0), 0.0).rgb * light_styles[style / 4][style % 4];
     }
-    return min(sum, vec3(1.0));
+    return sum;
 }
 
 vec4 sample_albedo()

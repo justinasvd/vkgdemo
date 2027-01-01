@@ -4,6 +4,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "level.glsl"
+#include "srgb.glsl"
 #include "surface.glsl"
 
 // The level from the mirrored camera, which has every point of the mirror at the same place on the
@@ -11,12 +12,6 @@
 layout(set = 0, binding = 2) uniform sampler2D reflection;
 
 layout(location = 0) out vec4 out_color;
-
-vec3 to_srgb(vec3 c)
-{
-    return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055,
-               greaterThan(c, vec3(0.0031308)));
-}
 
 void main()
 {

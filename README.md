@@ -71,7 +71,8 @@ up, all relative to the camera. Drag with the left mouse button to look around, 
 `F` switches between flying and walking. On foot, `Space` jumps, `Shift` runs, and the camera stays
 upright.
 
-`F1` toggles the frame rate and the settings for walking, `F12` toggles full screen, and `Escape` quits.
+`F1` toggles the settings for walking and for the picture, and the frame rate with the GPU time of each
+render stage. `F12` toggles full screen, and `Escape` quits.
 
 ## License
 

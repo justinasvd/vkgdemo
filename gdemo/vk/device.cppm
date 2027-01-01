@@ -63,10 +63,7 @@ public:
         return graphics_queue_family_index_;
     }
 
-    [[nodiscard]] const vk::raii::Queue& graphics_queue() const noexcept
-    {
-        return graphics_queue_;
-    }
+    [[nodiscard]] const vk::raii::Queue& graphics_queue() const noexcept { return graphics_queue_; }
 
     // Names an object for validation messages and debuggers. Does nothing in release builds, or
     // without VK_EXT_debug_utils.
@@ -140,11 +137,10 @@ inline constexpr std::uint32_t queue_family_npos = std::numeric_limits<std::uint
 
 /// Takes the one with the given index or else the highest rated GPU among the suitable ones.
 /// @param[in,out] enabled_features In: what is required. Out: all that the GPU supports.
-[[nodiscard]] static vk::raii::PhysicalDevice
-select_physical_device(const instance& inst, const window_surface& surface,
-                       std::span<const char* const> required_extensions,
-                       std::optional<unsigned int> gpu_index,
-                       vk::PhysicalDeviceFeatures& enabled_features)
+[[nodiscard]] static vk::raii::PhysicalDevice select_physical_device(
+    const instance& inst, const window_surface& surface,
+    std::span<const char* const> required_extensions, std::optional<unsigned int> gpu_index,
+    vk::PhysicalDeviceFeatures& enabled_features)
 {
     auto physical_devices = inst.enumerate_physical_devices();
     std::erase_if(physical_devices, [&surface, required_extensions,
@@ -199,7 +195,7 @@ select_physical_device(const instance& inst, const window_surface& surface,
             });
     }
 
-    spdlog::trace("Selected graphics card: {}", std::string_view{pit->getProperties().deviceName});
+    spdlog::debug("Selected graphics card: {}", std::string_view{pit->getProperties().deviceName});
     enabled_features = pit->getFeatures();
     return *pit;
 }

@@ -112,8 +112,8 @@ static void set_high_contrast(ImGuiStyle& style)
     };
     set({1.0f, 1.0f, 1.0f, 1.0f}, {ImGuiCol_Text});
     set({0.6f, 0.6f, 0.6f, 1.0f}, {ImGuiCol_Border});
-    set(background, {ImGuiCol_WindowBg, ImGuiCol_TitleBg, ImGuiCol_TitleBgActive,
-                     ImGuiCol_TitleBgCollapsed});
+    set(background,
+        {ImGuiCol_WindowBg, ImGuiCol_TitleBg, ImGuiCol_TitleBgActive, ImGuiCol_TitleBgCollapsed});
     set(frame, {ImGuiCol_FrameBg});
     set(frame_hovered, {ImGuiCol_FrameBgHovered, ImGuiCol_FrameBgActive});
     set(accent, {ImGuiCol_SliderGrab, ImGuiCol_Button});

@@ -12,6 +12,7 @@ import :swapchain;
 import :shader;
 import :gpu_image;
 import :pipeline;
+import :stage_time;
 
 namespace gdemo
 {
@@ -81,14 +82,16 @@ class physical_image
 {
 public:
     /// @param sampler Null if the image isn't sampled
-    physical_image(gpu_image img, vk::raii::Sampler sampler)
-        : owned_(std::move(img))
+    physical_image(gpu_image img, vk::Extent2D extent, vk::raii::Sampler sampler)
+        : extent_(extent)
+        , owned_(std::move(img))
         , sampler_(std::move(sampler))
     {
         targets_.emplace_back(owned_->image(), owned_->view());
     }
 
     explicit physical_image(const swapchain& swapch)
+        : extent_(swapch.extent())
     {
         targets_.reserve(swapch.image_count());
         for (std::uint32_t i = 0; i != swapch.image_count(); ++i) {
@@ -107,12 +110,14 @@ public:
         return targets_[owned_ ? 0 : image_index].second;
     }
     [[nodiscard]] vk::Sampler sampler() const noexcept { return *sampler_; }
+    [[nodiscard]] vk::Extent2D extent() const noexcept { return extent_; }
 
     // Frames in flight share the images owned by the graph, so the state carries over, and the
     // first barrier of a frame also orders it after the previous frame.
     access_state state;
 
 private:
+    vk::Extent2D extent_;
     std::optional<gpu_image> owned_;
     vk::raii::Sampler sampler_{nullptr};
     std::vector<std::pair<vk::Image, vk::ImageView>> targets_;
@@ -227,6 +232,16 @@ public:
     void format(vk::Format format) noexcept { format_ = format; }
     vk::Format format() const noexcept { return format_; }
 
+    /// @brief Makes this image smaller than the swapchain, by halving its size `n` times.
+    /// @details Has no effect with bind_to_swapchain().
+    void halve(std::uint32_t n) noexcept { halvings_ = n; }
+
+    /// @param full The size of the swapchain
+    [[nodiscard]] vk::Extent2D extent(vk::Extent2D full) const noexcept
+    {
+        return {std::max(full.width >> halvings_, 1u), std::max(full.height >> halvings_, 1u)};
+    }
+
     /// @brief Makes this image stand for the swapchain image of the frame, whose format it takes.
     /// Only for color attachments, and for one image of a graph.
     void bind_to_swapchain() noexcept
@@ -239,6 +254,7 @@ public:
 private:
     vk::Format format_ = vk::Format::eUndefined;
     vk::ImageUsageFlags usage_;
+    std::uint32_t halvings_ = 0;
     bool bound_to_swapchain_ = false;
 };
 
@@ -404,6 +420,8 @@ protected:
 
     std::function<bool()> condition_;
 
+    std::string timed_as_;
+
     using named_resource::named_resource;
 
 public:
@@ -442,6 +460,10 @@ public:
     /// @details The images it would have written keep what they hold, which is nothing in
     /// particular if no stage has written them yet. Its place in the order stays the same.
     void set_condition(std::function<bool()> fn) { condition_ = std::move(fn); }
+
+    /// @brief Replaces the name in render_graph::stage_times(), for stages that are parts of one
+    /// effect.
+    void time_as(std::string name) { timed_as_ = std::move(name); }
 };
 
 export class graphics_stage : public render_stage
@@ -542,6 +564,9 @@ public:
     [[nodiscard]] vk::raii::Pipeline build_graphics_pipeline(
         const device& dev, std::span<const buffer_resource> res, vk::Extent2D extent,
         vk::PipelineLayout layout, const attachment_formats& formats) const;
+
+    /// @return The size of all the images that this stage writes
+    [[nodiscard]] vk::Extent2D output_extent(std::span<const physical_image> images) const;
 
     /// @param res Their formats must be final
     [[nodiscard]] attachment_formats output_formats(std::span<const image_resource> res) const;
@@ -799,6 +824,23 @@ vk::raii::Pipeline graphics_stage::build_graphics_pipeline(
     return vk::AttachmentLoadOp::eDontCare;
 }
 
+vk::Extent2D graphics_stage::output_extent(std::span<const physical_image> images) const
+{
+    std::optional<vk::Extent2D> res;
+    for (const image_write& write : writes_) {
+        const vk::Extent2D extent = images[write.target.index].extent();
+        if (res.value_or(extent) != extent) {
+            throw std::logic_error{
+                std::format("Stage '{}' writes images that differ in size", name())};
+        }
+        res = extent;
+    }
+    if (!res) {
+        throw std::logic_error{std::format("Stage '{}' writes nothing", name())};
+    }
+    return *res;
+}
+
 attachment_formats graphics_stage::output_formats(std::span<const image_resource> res) const
 {
     attachment_formats formats;
@@ -1025,10 +1067,21 @@ public:
     /// @param frame Must be recording already; it isn't submitted
     void render(const device& dev, std::uint32_t image_index, frame_context& frame);
 
+    /// @brief How long the stages took when `frame` was last rendered, in execution order.
+    /// @details A stage starts when the one before it ends, so they add up to the whole frame,
+    /// apart from uploads. One that was left out takes no time.
+    /// @param frame After wait(), and before its next recording
+    /// @return Nothing if nothing has been rendered yet, or if the GPU can't tell the time
+    [[nodiscard]] std::vector<stage_time> stage_times(const frame_context& frame) const;
+
 private:
     template <typename T> using runtime_storage_t = storage_t<typename T::runtime_type>;
 
     template <typename T> storage_t<T>& nodes() noexcept { return std::get<storage_t<T>>(nodes_); }
+    template <typename T> const storage_t<T>& nodes() const noexcept
+    {
+        return std::get<storage_t<T>>(nodes_);
+    }
     template <typename T> runtime_storage_t<T>& runtime() noexcept
     {
         return std::get<runtime_storage_t<T>>(runtime_);
@@ -1299,9 +1352,10 @@ void render_graph::rebuild_swapchain_targets(const device& dev, const swapchain&
         if (img.format() == vk::Format::eUndefined) [[unlikely]] {
             throw std::logic_error{std::format("{} has undefined format", img.name())};
         }
+        const vk::Extent2D extent = img.extent(swapch.extent());
         images.emplace_back(gpu_image{dev, img.format(), img.usage(), vk::SampleCountFlagBits::e1,
-                                      swapch.extent(), img.name()},
-                            create_image_sampler(dev, img));
+                                      extent, img.name()},
+                            extent, create_image_sampler(dev, img));
     }
 
     auto& passes = reset_runtime<graphics_stage>();
@@ -1313,7 +1367,7 @@ void render_graph::rebuild_swapchain_targets(const device& dev, const swapchain&
         graphics_pass& pass =
             passes.emplace_back(std::move(descriptors), std::move(layout),
                                 stage.output_formats(nodes<image_resource>()));
-        pass.extent = swapch.extent();
+        pass.extent = stage.output_extent(images);
 
         if (!stage.shaders_.empty()) {
             pass.pipe = stage.build_graphics_pipeline(dev, nodes<buffer_resource>(), pass.extent,
@@ -1522,6 +1576,7 @@ void render_graph::record_stage(std::size_t index, std::uint32_t image_index,
 
 void render_graph::render(const device& dev, std::uint32_t image_index, frame_context& frame)
 {
+    frame.reserve_timestamps(dev, static_cast<std::uint32_t>(order_.size()) + 1);
     upload(dev, frame);
 
     // Chain the first use of the swapchain image to the semaphore wait of the submission
@@ -1531,12 +1586,13 @@ void render_graph::render(const device& dev, std::uint32_t image_index, frame_co
         }
     }
 
+    frame.write_timestamp();
     for (std::size_t index : order_) {
         const graphics_stage& stage = nodes<graphics_stage>()[index];
-        if (stage.condition_ && !stage.condition_()) {
-            continue;
+        if (!stage.condition_ || stage.condition_()) {
+            record_stage(index, image_index, frame.commands());
         }
-        record_stage(index, image_index, frame.commands());
+        frame.write_timestamp();
     }
 
     barrier_batch barriers;
@@ -1550,6 +1606,18 @@ void render_graph::render(const device& dev, std::uint32_t image_index, frame_co
         }
     }
     barriers.record(frame.commands());
+}
+
+std::vector<stage_time> render_graph::stage_times(const frame_context& frame) const
+{
+    return std::views::zip_transform(
+               [this](std::size_t index, std::chrono::duration<double> time) {
+                   const graphics_stage& stage = nodes<graphics_stage>()[index];
+                   return stage_time{stage.timed_as_.empty() ? stage.name() : stage.timed_as_,
+                                     time};
+               },
+               order_, frame.timestamp_intervals()) |
+           std::ranges::to<std::vector>();
 }
 
 } // namespace gdemo

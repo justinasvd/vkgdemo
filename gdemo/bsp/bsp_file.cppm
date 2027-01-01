@@ -166,7 +166,7 @@ export enum class surface_flags : std::uint32_t {
     mirror = 1 << 0,
     full_bright = 1 << 1,
     sky = 1 << 2,
-    light = 1 << 3, // Emits light; only of interest to the level compiler
+    light = 1 << 3, // Emits light
     translucent = 1 << 4,
     gouraud = 1 << 5,
     flat = 1 << 6,
@@ -178,7 +178,7 @@ export struct texinfo {
     std::array<float, 2> shift;
     std::array<float, 2> draw_scale;
     std::uint32_t flags;
-    float face_light;
+    float face_light; // How much it emits with surface_flags::light; 300 by default
     float reflective_scale;
     float alpha; // 0 to 255, for translucent surfaces and mirrors
     float mip_map_bias;

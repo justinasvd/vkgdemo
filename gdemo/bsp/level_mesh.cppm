@@ -37,6 +37,7 @@ export struct level_mesh {
         std::array<std::uint8_t, 4> color{255, 255, 255, 255};
         std::array<std::uint8_t, 4> light_styles; // All no_style if there is no lightmap
         float wave = 0.0f;                       // 1 if it sways in a liquid, otherwise 0
+        float glow = 0.0f; // How far white texels go beyond white, for what gives off light
     };
 
     /// @brief RGBA texels: for every layer all of its mip levels, tightly packed.
@@ -345,6 +346,30 @@ private:
     return static_cast<std::uint32_t>(mirrors.size() - 1);
 }
 
+/// @return How bright a surface is beyond its texture
+[[nodiscard]] static float glow_of(const bsp::texinfo& ti) noexcept
+{
+    using enum bsp::surface_flags;
+
+    // The level says how much light its lamps and lava emit, 300 at most. The scale is a matter of
+    // taste.
+    static constexpr float per_face_light = 1.0f / 50.0f;
+    // Of what is lit by nothing, and so has to shine by itself, such as screens
+    static constexpr float unlit = 1.0f;
+    static constexpr float skies = 1.0f;
+
+    if (ti.has(sky)) {
+        return skies;
+    }
+    if (ti.has(mirror)) {
+        return 0.0f;
+    }
+    if (ti.has(light)) {
+        return std::clamp(ti.face_light, 0.0f, 300.0f) * per_face_light;
+    }
+    return ti.has(full_bright) ? unlit : 0.0f;
+}
+
 export [[nodiscard]] level_mesh build_level_mesh(const bsp::file& file)
 {
     using enum bsp::surface_flags;
@@ -450,6 +475,7 @@ export [[nodiscard]] level_mesh build_level_mesh(const bsp::file& file)
         };
 
         const auto base = static_cast<std::uint32_t>(mesh.vertices.size());
+        const float glow = glow_of(ti);
         glm::vec3 center{};
         for (const auto [i, pos] : std::views::enumerate(positions)) {
             const std::array distance{glm::dot(pos, ti.axes[0]), glm::dot(pos, ti.axes[1])};
@@ -460,6 +486,7 @@ export [[nodiscard]] level_mesh build_level_mesh(const bsp::file& file)
                 .light_styles = {bsp::face::no_style, bsp::face::no_style, bsp::face::no_style,
                                  bsp::face::no_style},
                 .wave = wavy_vertices[file.vert_index[fc.first_vert + i]] ? 1.0f : 0.0f,
+                .glow = glow,
             });
             if (has_lightmap) {
                 v.light_uv = atlas.uv(face_index, light_coord(distance[0], 0),

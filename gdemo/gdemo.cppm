@@ -28,6 +28,7 @@ export import :pose;
 export import :render_graph;
 export import :renderer;
 export import :shader;
+export import :stage_time;
 export import :swapchain;
 export import :walk_controller;
 export import :window;

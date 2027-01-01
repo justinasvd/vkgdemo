@@ -12,6 +12,7 @@ layout(location = 3) in float in_light_step;
 layout(location = 4) in vec4 in_color;
 layout(location = 5) in uvec4 in_light_styles;
 layout(location = 6) in float in_wave;
+layout(location = 7) in float in_glow;
 
 layout(location = 0) out vec2 out_uv;
 layout(location = 1) out vec2 out_light_uv;
@@ -19,6 +20,7 @@ layout(location = 2) out vec4 out_color;
 layout(location = 3) out vec3 out_view_dir;
 layout(location = 4) flat out float out_light_step;
 layout(location = 5) flat out uvec4 out_light_styles;
+layout(location = 6) flat out float out_glow;
 
 // Liquids sway sideways. The phase depends on the position, so that vertices which almost coincide
 // stay together.
@@ -40,4 +42,5 @@ void main()
     out_view_dir = pos - eye.xyz;
     out_light_step = in_light_step;
     out_light_styles = in_light_styles;
+    out_glow = in_glow;
 }

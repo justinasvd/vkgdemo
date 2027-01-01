@@ -4,6 +4,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "level.glsl"
+#include "srgb.glsl"
 #include "surface.glsl"
 
 layout(location = 0) out vec4 out_color; // Premultiplied
@@ -24,16 +25,23 @@ vec3 sample_sky(vec3 d)
     return textureLod(albedo, vec3(st.xy * 0.5 + 0.5, st.z), 0.0).rgb;
 }
 
+// Makes what gives off light brighter than white. The textures end at white, so this stretches the
+// bright texels the most, and leaves the dark ones, such as the crust on lava, as they are.
+vec3 glowing(vec3 c)
+{
+    return c * (1.0 + in_glow * max(c.r, max(c.g, c.b)));
+}
+
 void main()
 {
     if (kind == kind_sky) {
-        out_color = vec4(to_linear(sample_sky(sky_rotation * in_view_dir)), 1.0);
+        out_color = vec4(glowing(to_linear(sample_sky(sky_rotation * in_view_dir))), 1.0);
         return;
     }
 
     vec4 tex = sample_albedo();
     if (kind == kind_opaque) {
-        out_color = vec4(to_linear(tex.rgb * light()), 1.0);
+        out_color = vec4(glowing(to_linear(tex.rgb * light())), 1.0);
         return;
     }
 
@@ -41,5 +49,5 @@ void main()
         discard; // A hole, which must not end up in the depth buffer
     }
     const float alpha = tex.a * in_color.a;
-    out_color = vec4(to_linear(tex.rgb / tex.a * light()) * alpha, alpha);
+    out_color = vec4(glowing(to_linear(tex.rgb / tex.a * light())) * alpha, alpha);
 }

@@ -16,6 +16,7 @@ import :render_graph;
 import :level_mesh;
 import :level_shaders;
 import :camera;
+import :stage_time;
 
 import glm;
 
@@ -49,6 +50,18 @@ struct draw_constants {
 };
 static_assert(sizeof(draw_constants) == 100);
 
+/// @brief How the picture is developed from the light in the level.
+export struct picture_settings {
+    float exposure = 0.0f; // In stops: each one doubles the light
+    float bloom = 0.1f;    // The share of the light that is spread around; 0 turns it off
+};
+
+/// @brief Push constants of shaders/tonemap.frag.
+struct tonemap_constants {
+    float exposure; // A factor
+    float bloom_share;
+};
+
 /// @brief What the simulation wants to show.
 export struct frame_view {
     camera eye;
@@ -56,6 +69,8 @@ export struct frame_view {
 
     // One for each model of the level. The identity leaves a model where the level has it.
     std::span<const glm::mat4> model_transforms;
+
+    picture_settings picture;
 };
 
 export class [[nodiscard("renderer owns GPU resources and must outlive the render loop")]] renderer
@@ -88,8 +103,15 @@ public:
 
     void draw(const frame_view& view);
 
+    /// @brief How long the GPU took for each stage of a recent frame. See render_graph.
+    [[nodiscard]] std::span<const stage_time> stage_times() const noexcept { return stage_times_; }
+
 private:
     void build_graph();
+    /// @brief Adds the stages that turn the finished scene into what the display shows.
+    /// @return The back buffer with the picture on it
+    [[nodiscard]] image_version add_post_processing(const image_version& scene,
+                                                    const image_version& back_buffer);
     void update_frame_uniforms(const frame_view& view);
     /// @brief Finds the mirror to reflect in this frame, which is the nearest one in view.
     /// @details There is only one image for reflections. Other mirrors just show their texture.
@@ -124,6 +146,10 @@ private:
     shader level_vert_;
     shader level_frag_;
     shader mirror_frag_;
+    shader fullscreen_vert_;
+    shader bloom_down_frag_;
+    shader bloom_up_frag_;
+    shader tonemap_frag_;
     debug_ui ui_;
     render_graph graph_;
     node_handle<buffer_resource> frame_uniform_buffer_;
@@ -136,6 +162,10 @@ private:
     frame_uniforms reflection_uniforms_{}; // As seen from the mirrored camera
     std::optional<std::uint32_t> mirror_;  // The one to reflect in this frame
     vk::Rect2D mirror_bounds_;             // Where it is on the screen
+
+    picture_settings picture_;
+
+    std::vector<stage_time> stage_times_;
 
     present_policy present_policy_;
     bool swapchain_stale_ = false; // Recreate it before the next frame
@@ -198,6 +228,14 @@ renderer::renderer(const std::string& title, level_mesh mesh, unsigned int width
     , level_frag_(device_, vk::ShaderStageFlagBits::eFragment, "level.frag", shaders::level_frag())
     , mirror_frag_(device_, vk::ShaderStageFlagBits::eFragment, "mirror.frag",
                    shaders::mirror_frag())
+    , fullscreen_vert_(device_, vk::ShaderStageFlagBits::eVertex, "fullscreen.vert",
+                       shaders::fullscreen_vert())
+    , bloom_down_frag_(device_, vk::ShaderStageFlagBits::eFragment, "bloom_down.frag",
+                       shaders::bloom_down_frag())
+    , bloom_up_frag_(device_, vk::ShaderStageFlagBits::eFragment, "bloom_up.frag",
+                     shaders::bloom_up_frag())
+    , tonemap_frag_(device_, vk::ShaderStageFlagBits::eFragment, "tonemap.frag",
+                    shaders::tonemap_frag())
     , ui_(window_, instance_, device_, frames_in_flight)
     , frame_uniform_buffer_(
           graph_.add<buffer_resource>("frame uniforms", vk::BufferUsageFlagBits::eUniformBuffer))
@@ -215,11 +253,92 @@ renderer::renderer(const std::string& title, level_mesh mesh, unsigned int width
     graph_.compile(device_, swapchain_);
 }
 
+/// @brief Of everything that is drawn before tone mapping, where light can be brighter than white.
+/// @details Every device can blend and filter it.
+static constexpr vk::Format hdr_format = vk::Format::eR16G16B16A16Sfloat;
+
+image_version renderer::add_post_processing(const image_version& scene,
+                                            const image_version& back_buffer)
+{
+    const auto set_up_bloom = [this](node_handle<graphics_stage>& stage, const shader& frag) {
+        stage->add_shader(fullscreen_vert_);
+        stage->add_shader(frag);
+        stage->time_as("bloom");
+        stage->set_condition([this] { return picture_.bloom > 0.0f; });
+    };
+
+    // The smallest image is 1/64 of the size, so the glow reaches far with few samples
+    static constexpr std::uint32_t bloom_levels = 6;
+    std::vector<image_version> levels;
+    for (std::uint32_t i = 0; i != bloom_levels; ++i) {
+        auto image = graph_.add<image_resource>(std::format("bloom 1/{}", 2u << i),
+                                                vk::ImageUsageFlagBits::eColorAttachment |
+                                                    vk::ImageUsageFlagBits::eSampled);
+        image->format(hdr_format);
+        image->halve(i + 1);
+
+        auto stage = graph_.add<graphics_stage>(std::format("bloom down to 1/{}", 2u << i));
+        set_up_bloom(stage, bloom_down_frag_);
+        stage->bind_texture(i == 0 ? scene : levels.back(), 0);
+        stage->add_push_constant_range(
+            {vk::ShaderStageFlagBits::eFragment, 0, sizeof(std::uint32_t)});
+        const std::uint32_t is_first = i == 0;
+        stage->set_on_record(
+            [is_first](const graphics_pass& pass, const vk::raii::CommandBuffer& cmd_buf) {
+                cmd_buf.pushConstants<std::uint32_t>(
+                    *pass.layout, vk::ShaderStageFlagBits::eFragment, 0, is_first);
+                cmd_buf.draw(3, 1, 0, 0);
+            });
+        levels.push_back(stage->write(image, load_op::discard));
+    }
+
+    // Back up again. Each level takes in all the smaller ones.
+    image_version bloom = levels.back();
+    for (std::uint32_t i = bloom_levels - 1; i-- != 0;) {
+        auto stage = graph_.add<graphics_stage>(std::format("bloom up to 1/{}", 2u << i));
+        set_up_bloom(stage, bloom_up_frag_);
+        stage->bind_texture(bloom, 0);
+        stage->set_blend_attachment({
+            true,
+            vk::BlendFactor::eSrcAlpha,
+            vk::BlendFactor::eOneMinusSrcAlpha,
+            vk::BlendOp::eAdd,
+            vk::BlendFactor::eOne,
+            vk::BlendFactor::eZero,
+            vk::BlendOp::eAdd,
+        });
+        stage->set_on_record([](const graphics_pass&, const vk::raii::CommandBuffer& cmd_buf) {
+            cmd_buf.draw(3, 1, 0, 0);
+        });
+        bloom = stage->write(levels[i], load_op::load);
+    }
+
+    auto tonemap = graph_.add<graphics_stage>("tone mapping");
+    tonemap->add_shader(fullscreen_vert_);
+    tonemap->add_shader(tonemap_frag_);
+    tonemap->bind_texture(scene, 0);
+    tonemap->bind_texture(bloom, 1);
+    tonemap->add_push_constant_range(
+        {vk::ShaderStageFlagBits::eFragment, 0, sizeof(tonemap_constants)});
+    tonemap->set_on_record(
+        [this](const graphics_pass& pass, const vk::raii::CommandBuffer& cmd_buf) {
+            cmd_buf.pushConstants<tonemap_constants>(
+                *pass.layout, vk::ShaderStageFlagBits::eFragment, 0,
+                tonemap_constants{std::exp2(picture_.exposure), picture_.bloom});
+            cmd_buf.draw(3, 1, 0, 0);
+        });
+    return tonemap->write(back_buffer, load_op::discard);
+}
+
 void renderer::build_graph()
 {
     auto back_buffer =
         graph_.add<image_resource>("back buffer", vk::ImageUsageFlagBits::eColorAttachment);
     back_buffer->bind_to_swapchain();
+
+    auto scene = graph_.add<image_resource>("scene", vk::ImageUsageFlagBits::eColorAttachment |
+                                                         vk::ImageUsageFlagBits::eSampled);
+    scene->format(hdr_format);
 
     auto depth_buffer =
         graph_.add<image_resource>("depth buffer", vk::ImageUsageFlagBits::eDepthStencilAttachment);
@@ -242,6 +361,7 @@ void renderer::build_graph()
     vertices->add_vertex_attribute(vk::Format::eR8G8B8A8Uint,
                                    offsetof(level_mesh::vertex, light_styles));
     vertices->add_vertex_attribute(vk::Format::eR32Sfloat, offsetof(level_mesh::vertex, wave));
+    vertices->add_vertex_attribute(vk::Format::eR32Sfloat, offsetof(level_mesh::vertex, glow));
     vertices->schedule_upload(std::span<const level_mesh::vertex>{mesh_.vertices});
 
     auto indices =
@@ -301,11 +421,11 @@ void renderer::build_graph()
         draw_level(pass, cmd_buf, uniforms_.eye);
     });
 
-    image_version back = back_buffer;
+    image_version color = scene;
     image_version depth = depth_buffer;
     if (mesh_.mirrors.empty()) {
         add_textures(stage);
-        back = stage->write(back, load_op::clear);
+        color = stage->write(color, load_op::clear);
         stage->write(depth, load_op::clear);
     } else {
         // First the level as the mirror shows it, then the mirror with this image on it, and then
@@ -313,7 +433,7 @@ void renderer::build_graph()
         auto reflection =
             graph_.add<image_resource>("reflection", vk::ImageUsageFlagBits::eColorAttachment |
                                                          vk::ImageUsageFlagBits::eSampled);
-        reflection->format(vk::Format::eR8G8B8A8Srgb);
+        reflection->format(hdr_format);
 
         auto reflection_stage = graph_.add<graphics_stage>("reflection");
         set_up(reflection_stage, reflection_uniform_buffer_, level_frag_);
@@ -332,7 +452,7 @@ void renderer::build_graph()
         auto mirror_stage = graph_.add<graphics_stage>("mirror");
         set_up(mirror_stage, frame_uniform_buffer_, mirror_frag_);
         mirror_stage->bind_texture(reflection_drawn, 2);
-        back = mirror_stage->write(back, load_op::clear);
+        color = mirror_stage->write(color, load_op::clear);
         depth = mirror_stage->write(depth, load_op::clear);
         mirror_stage->set_on_record(
             [this](const graphics_pass& pass, const vk::raii::CommandBuffer& cmd_buf) {
@@ -340,12 +460,14 @@ void renderer::build_graph()
             });
 
         add_textures(stage, reflection_stage, mirror_stage);
-        back = stage->write(back, load_op::load);
+        color = stage->write(color, load_op::load);
         stage->write(depth, load_op::load);
     }
 
+    const image_version picture = add_post_processing(color, back_buffer);
+
     auto overlay = graph_.add<graphics_stage>("debug ui");
-    overlay->write(back, load_op::load);
+    overlay->write(picture, load_op::load);
     overlay->set_on_create(
         [this](const graphics_pass& pass) { ui_.create_pipeline(pass.formats.create_info()); });
     overlay->set_on_record(
@@ -581,6 +703,7 @@ void renderer::draw(const frame_view& view)
                                            view.model_transforms.size(), mesh_.model_count)};
     }
     model_transforms_ = view.model_transforms;
+    picture_ = view.picture;
     texture_shifts_.assign_range(mesh_.textures |
                                  std::views::transform([&](const level_mesh::texture& tex) {
                                      return shift_at(tex.motion, view.time);
@@ -595,6 +718,7 @@ void renderer::draw(const frame_view& view)
 
     frame_context& frame = frames_[frame_index_];
     frame.wait();
+    stage_times_ = graph_.stage_times(frame);
 
     const auto image_index = swapchain_.acquire_next_image_index(frame.image_available());
     if (!image_index) {

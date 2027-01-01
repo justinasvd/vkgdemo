@@ -132,6 +132,7 @@ set(SOURCE_FILES
   gdemo/level_shaders.cppm
   gdemo/physics.cppm
   gdemo/pose.cppm
+  gdemo/stage_time.cppm
   gdemo/vk/api_c_str.cppm
   gdemo/vk/debug_ui.cppm
   gdemo/vk/device.cppm
@@ -152,10 +153,14 @@ set(SOURCE_FILES
 
 # Compile the shaders. The sources pull the SPIR-V in with #embed.
 set(SHADER_FILES
+  shaders/bloom_down.frag
+  shaders/bloom_up.frag
   shaders/debug_ui.frag
+  shaders/fullscreen.vert
   shaders/level.frag
   shaders/level.vert
   shaders/mirror.frag
+  shaders/tonemap.frag
 )
 set(SHADER_BINARY_DIR ${CMAKE_CURRENT_BINARY_DIR}/shaders)
 file(MAKE_DIRECTORY ${SHADER_BINARY_DIR})
