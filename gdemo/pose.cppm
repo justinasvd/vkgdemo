@@ -32,6 +32,30 @@ export struct pose {
                            glm::angleAxis(by.pitch, glm::vec3{1.0f, 0.0f, 0.0f}) *
                            glm::angleAxis(-by.roll, glm::vec3{0.0f, 0.0f, 1.0f}));
     }
+
+    /// @brief Looks to the left and up, as seen by the one who looks, without rolling.
+    /// @details However often this is done, the horizon stays as tilted as it was. Looking past the
+    /// vertical is fine, and ends upside down.
+    void look(float left, float up) noexcept
+    {
+        static constexpr glm::vec3 x_axis{1.0f, 0.0f, 0.0f};
+        static constexpr glm::vec3 y_axis{0.0f, 1.0f, 0.0f};
+        static constexpr glm::vec3 z_axis{0.0f, 0.0f, 1.0f};
+
+        // The up axis of the world as seen from here, which tells the tilt. There is none while
+        // looking straight up or down.
+        const glm::vec3 world_up = glm::conjugate(orientation) * y_axis;
+        const bool is_vertical = std::hypot(world_up.x, world_up.y) < 1e-4f;
+        const float tilt = is_vertical ? 0.0f : std::atan2(world_up.x, world_up.y);
+
+        // Turning about the up axis of the world and a level axis keeps the tilt
+        const float yaw = left * std::cos(tilt) + up * std::sin(tilt);
+        const float pitch = up * std::cos(tilt) - left * std::sin(tilt);
+        const glm::quat untilt = glm::angleAxis(tilt, z_axis);
+        orientation = glm::normalize(glm::angleAxis(yaw, y_axis) * orientation *
+                                     glm::conjugate(untilt) * glm::angleAxis(pitch, x_axis) *
+                                     untilt);
+    }
 };
 
 /// @param t From 0, which gives `from`, to 1, which gives `to`

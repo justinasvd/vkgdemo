@@ -26,12 +26,16 @@ The following versions are required to compile the code:
 * GCC 16.2, or Clang 21.1 and later with libstdc++ from GCC 16.2.
 * Vulkan 1.4.327, and a GPU driver that supports Vulkan 1.3
 * SDL3
+* Jolt Physics 5.7
 
 Other dependencies:
 * glslc
 * spdlog
 * Boost libraries
 * glm 1.0.1 or later, for its C++ module
+
+Jolt's default options turn on link-time optimization, so build it with the same compiler as the demo,
+or with `-DINTERPROCEDURAL_OPTIMIZATION=OFF`. They also turn on AVX2, which the demo then needs, too.
 
 CMake downloads Vulkan Memory Allocator and Dear ImGui.
 
@@ -62,9 +66,12 @@ $ ./build/vkgdemo --level assets/squid.bsp
 ```
 
 `W`, `A`, `S` and `D` fly around, `Space` and left `Ctrl` move up and down, and `Shift` speeds things
-up. Drag with the left mouse button to look around, and roll with `Q` and `E`. All of this is relative
-to the camera, which has no fixed horizon. `F1` toggles the frame rate, `F12` toggles full screen, and
-`Escape` quits.
+up, all relative to the camera. Drag with the left mouse button to look around, and roll with `Q` and `E`.
+
+`F` switches between flying and walking. On foot, `Space` jumps, `Shift` runs, and the camera stays
+upright.
+
+`F1` toggles the frame rate and the settings for walking, `F12` toggles full screen, and `Escape` quits.
 
 ## License
 

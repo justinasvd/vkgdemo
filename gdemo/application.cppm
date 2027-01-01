@@ -17,6 +17,8 @@ import :camera;
 import :fixed_timestep;
 import :fly_controller;
 import :frame_rate;
+import :physics;
+import :walk_controller;
 
 namespace gdemo
 {
@@ -42,6 +44,9 @@ public:
     void resize(unsigned int width, unsigned int height);
     void toggle_fullscreen();
 
+    /// @brief Switches between flying and walking. Flying goes on if there is no room to walk.
+    void toggle_walking();
+
     [[nodiscard]] debug_ui& ui() noexcept { return renderer_.ui(); }
 
     /// @brief Turns the camera by a mouse movement in pixels, to the right and down.
@@ -61,7 +66,8 @@ private:
                     gpu_index)
         , level_(build_level(std::move(file)))
         , model_transforms_(level_.models.size(), glm::mat4{1.0f})
-        , controller_(level_.start)
+        , physics_(level_)
+        , controller_(fly_controller{level_.start})
         , present_policy_(policy)
         , is_fullscreen_(mode == window::creation_mode::fullscreen)
     {
@@ -74,7 +80,10 @@ private:
         return fullscreen ? present_policy::immediate : policy;
     }
 
+    static constexpr float ui_margin = 10.0f; // From the edges of the window
+
     void show_frame_rate() const;
+    void show_walk_settings();
 
     static constexpr std::chrono::milliseconds tick{8};
 
@@ -82,7 +91,9 @@ private:
 
     level level_;
     std::vector<glm::mat4> model_transforms_;
-    fly_controller controller_;
+    physics_world physics_;
+    walk_settings walk_settings_;
+    std::variant<fly_controller, walk_controller> controller_; // Refers to the two above
     fixed_timestep timestep_{tick};
     clock::duration time_{0}; // In the world, which stands still during a pause
     clock::time_point last_frame_ = clock::now();
@@ -91,6 +102,7 @@ private:
     present_policy present_policy_; // What was asked for
     bool is_fullscreen_ = false;
     bool is_paused_ = false;
+    bool had_no_room_ = false; // The last time that walking was asked for
 };
 
 void application::pause_rendering(bool flag) noexcept
@@ -114,10 +126,25 @@ void application::toggle_fullscreen()
     renderer_.set_present_policy(effective_policy(present_policy_, is_fullscreen_));
 }
 
+void application::toggle_walking()
+{
+    had_no_room_ = false;
+    const pose viewpoint =
+        std::visit([](const auto& c) { return c.interpolated(1.0f); }, controller_);
+    if (std::holds_alternative<walk_controller>(controller_)) {
+        controller_ = fly_controller{viewpoint};
+    } else if (auto walker = walk_controller::create(physics_, viewpoint, walk_settings_)) {
+        controller_ = *std::move(walker);
+    } else {
+        had_no_room_ = true;
+    }
+}
+
 void application::look(float dx, float dy) noexcept
 {
     static constexpr float radians_per_pixel = 0.003f;
-    controller_.turn({.yaw = -dx * radians_per_pixel, .pitch = -dy * radians_per_pixel});
+    const rotation_angles by{.yaw = -dx * radians_per_pixel, .pitch = -dy * radians_per_pixel};
+    std::visit([&](auto& c) { c.turn(by); }, controller_);
 }
 
 void application::render_frame(const move_input& input)
@@ -136,10 +163,14 @@ void application::render_frame(const move_input& input)
 
     time_ += elapsed;
     const float t = timestep_.advance(elapsed, [&](std::chrono::duration<float> dt) {
-        controller_.step(input, dt);
+        std::visit([&](auto& c) { c.step(input, dt); }, controller_);
     });
-    ui().build([this] { show_frame_rate(); });
-    renderer_.draw({.eye = {.viewpoint = controller_.interpolated(t)},
+    ui().build([this] {
+        show_frame_rate();
+        show_walk_settings();
+    });
+    renderer_.draw({.eye = {.viewpoint = std::visit(
+                                [t](const auto& c) { return c.interpolated(t); }, controller_)},
                     .time = time_,
                     .model_transforms = model_transforms_});
 }
@@ -148,16 +179,54 @@ void application::show_frame_rate() const
 {
     static constexpr ImGuiWindowFlags flags =
         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
-        ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
+        ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoInputs;
 
-    ImGui::SetNextWindowPos({10.0f, 10.0f}, ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowBgAlpha(0.6f);
+    // Stays in the top right corner, whatever the size of the window
+    const float right = ImGui::GetMainViewport()->Size.x - ui_margin;
+    ImGui::SetNextWindowPos({right, ui_margin}, ImGuiCond_Always, {1.0f, 0.0f});
+    ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(0, 255, 0, 255));
     if (ImGui::Begin("Frame rate", nullptr, flags)) {
+        // Right-aligned, in a column that is wide enough for most values
+        const float end = ImGui::GetCursorPosX() + ImGui::CalcTextSize("000.00 ms").x;
+        const auto line = [end](const std::string& text) {
+            ImGui::SetCursorPosX(end - ImGui::CalcTextSize(text.c_str()).x);
+            ImGui::TextUnformatted(text.c_str());
+        };
         if (const auto frame_time = frame_rate_.frame_time()) {
-            ImGui::Text("%.0f FPS", 1.0 / frame_time->count());
-            ImGui::Text("%.2f ms", 1000.0 * frame_time->count());
+            line(std::format("{:.0f} FPS", 1.0 / frame_time->count()));
+            line(std::format("{:.2f} ms", 1000.0 * frame_time->count()));
         } else {
-            ImGui::TextUnformatted("Measuring");
+            line("Measuring");
+        }
+    }
+    ImGui::End();
+    ImGui::PopStyleColor();
+}
+
+void application::show_walk_settings()
+{
+    ImGui::SetNextWindowPos({ui_margin, ui_margin}, ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowCollapsed(true, ImGuiCond_FirstUseEver);
+
+    // What follows ### identifies the window, so the title can change
+    const char* title = std::holds_alternative<walk_controller>(controller_) ? "Walking###movement"
+                        : had_no_room_ ? "Flying (no room to walk)###movement"
+                                       : "Flying###movement";
+    if (ImGui::Begin(title, nullptr,
+                     ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing)) {
+        const auto slider = [](const char* label, float& value, float min, float max) {
+            ImGui::SliderFloat(label, &value, min, max, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+        };
+        walk_settings& s = walk_settings_;
+        slider("Gravity", s.gravity, 0.0f, 2000.0f);
+        slider("Jump speed", s.jump_speed, 0.0f, 1000.0f);
+        slider("Step height", s.step_height, 0.0f, 64.0f);
+        slider("Capsule radius", s.size.radius, 4.0f, 64.0f);
+        slider("Capsule height", s.size.height, 16.0f, 256.0f);
+        slider("Walking speed", s.walk_speed, 0.0f, 1000.0f);
+        slider("Running speed", s.run_speed, 0.0f, 2000.0f);
+        if (ImGui::Button("Reset")) {
+            s = {};
         }
     }
     ImGui::End();

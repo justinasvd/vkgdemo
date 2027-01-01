@@ -30,11 +30,14 @@ public:
     {
     }
 
-    /// @brief Turns right away, and not with the next step, so that looking around doesn't lag.
+    /// @brief Only `by.roll` tilts the horizon. Otherwise looking around in circles would.
+    /// @details It turns right away, and not with the next step, so that looking around doesn't lag.
     void turn(const rotation_angles& by) noexcept
     {
-        previous_.turn(by);
-        current_.turn(by);
+        for (pose* p : {&previous_, &current_}) {
+            p->look(by.yaw, by.pitch);
+            p->turn({.roll = by.roll});
+        }
     }
 
     void step(const move_input& in, std::chrono::duration<float> dt) noexcept

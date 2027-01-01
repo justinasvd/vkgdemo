@@ -85,6 +85,8 @@ pkg_check_modules(SpdLog REQUIRED IMPORTED_TARGET
 
 find_package(SDL3 REQUIRED)
 
+find_package(Jolt CONFIG REQUIRED)
+
 # Declare use of dependencies
 FetchContent_Declare(vma
   GIT_REPOSITORY https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git
@@ -120,12 +122,14 @@ set(SOURCE_FILES
   gdemo/bsp/bsp_file.cppm
   gdemo/bsp/level.cppm
   gdemo/bsp/level_mesh.cppm
+  gdemo/bsp/level_solids.cppm
   gdemo/camera.cppm
   gdemo/fixed_timestep.cppm
   gdemo/fly_controller.cppm
   gdemo/frame_rate.cppm
   gdemo/gdemo.cppm
   gdemo/level_shaders.cppm
+  gdemo/physics.cppm
   gdemo/pose.cppm
   gdemo/vk/api_c_str.cppm
   gdemo/vk/debug_ui.cppm
@@ -142,6 +146,7 @@ set(SOURCE_FILES
   gdemo/vk/vk_mem_alloc.cppm
   gdemo/vk/window_surface.cppm
   gdemo/vk/window.cppm
+  gdemo/walk_controller.cppm
 )
 
 # Compile the shaders. The sources pull the SPIR-V in with #embed.
@@ -175,6 +180,7 @@ PRIVATE
   FILE_SET vkgdemo_modules TYPE CXX_MODULES FILES
   ${SOURCE_FILES}
 PRIVATE
+  gdemo/physics.cpp
   src/main.cpp
   ${SPIRV_FILES}
 )
@@ -197,6 +203,7 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
   SDL3::SDL3
   VulkanMemoryAllocator
   imgui
+  Jolt::Jolt
   PkgConfig::SpdLog  
   Threads::Threads
 )

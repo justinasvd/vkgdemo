@@ -91,15 +91,45 @@ alignas(std::uint32_t) static constexpr unsigned char debug_ui_frag_code[] = {
 #embed <debug_ui.frag.spv>
 };
 
+/// @brief Makes the UI readable on top of anything: white on black, with green controls.
+static void set_high_contrast(ImGuiStyle& style)
+{
+    // Opaque, because blending is linear: even 5% of a white wall would turn this dark grey
+    static constexpr ImVec4 background{0.0f, 0.0f, 0.0f, 1.0f};
+    static constexpr ImVec4 frame{0.15f, 0.15f, 0.15f, 1.0f};
+    static constexpr ImVec4 frame_hovered{0.25f, 0.25f, 0.25f, 1.0f};
+    // Dark enough for the value of a slider to be readable in front of its grab
+    static constexpr ImVec4 accent{0.0f, 0.5f, 0.0f, 1.0f};
+    static constexpr ImVec4 accent_hovered{0.0f, 0.55f, 0.0f, 1.0f};
+
+    style.WindowBorderSize = 0.0f;
+    style.FrameBorderSize = 1.0f;
+
+    const auto set = [&style](ImVec4 color, std::initializer_list<ImGuiCol> which) {
+        for (const ImGuiCol i : which) {
+            style.Colors[i] = color;
+        }
+    };
+    set({1.0f, 1.0f, 1.0f, 1.0f}, {ImGuiCol_Text});
+    set({0.6f, 0.6f, 0.6f, 1.0f}, {ImGuiCol_Border});
+    set(background, {ImGuiCol_WindowBg, ImGuiCol_TitleBg, ImGuiCol_TitleBgActive,
+                     ImGuiCol_TitleBgCollapsed});
+    set(frame, {ImGuiCol_FrameBg});
+    set(frame_hovered, {ImGuiCol_FrameBgHovered, ImGuiCol_FrameBgActive});
+    set(accent, {ImGuiCol_SliderGrab, ImGuiCol_Button});
+    set(accent_hovered, {ImGuiCol_SliderGrabActive, ImGuiCol_ButtonHovered, ImGuiCol_ButtonActive});
+}
+
 [[nodiscard]] static ImGuiContext* create_context(const window& win)
 {
     IMGUI_CHECKVERSION();
     ImGuiContext* context = ImGui::CreateContext();
     ImGui::GetIO().IniFilename = nullptr; // Don't litter the working directory
 
+    ImGuiStyle& style = ImGui::GetStyle();
+    set_high_contrast(style);
     const float scale = SDL_GetWindowDisplayScale(win.handle());
     if (scale > 0.0f) { // Zero if it fails
-        ImGuiStyle& style = ImGui::GetStyle();
         style.ScaleAllSizes(scale);
         style.FontScaleDpi = scale;
     }

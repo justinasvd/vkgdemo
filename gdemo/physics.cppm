@@ -1,0 +1,80 @@
+// SPDX-FileCopyrightText: 2027 Justinas V. Daugmaudis
+// SPDX-License-Identifier: BSL-1.0
+
+export module gdemo:physics;
+
+import std;
+import glm;
+import :level;
+
+/// @brief Collision detection, in the units of the level.
+/// @details Jolt does the work, but only physics.cpp knows that.
+namespace gdemo
+{
+
+/// @brief An upright capsule.
+export struct capsule {
+    float radius;
+    float height; // With both of its ends. At least a sphere is left if it is too small.
+
+    friend bool operator==(const capsule&, const capsule&) = default;
+};
+
+/// @brief What is solid in a level. Every model is a body of its own.
+export class physics_world
+{
+public:
+    explicit physics_world(const level& lvl);
+    ~physics_world();
+
+    // The characters refer to it
+    physics_world(physics_world&&) = delete;
+    physics_world& operator=(physics_world&&) = delete;
+
+    /// @brief Looks for the closest place to stand or fall, if there is no room at the wanted one.
+    /// @param center Has to be a point that can be seen from the new place
+    /// @param eye_height The height of `center` above the feet
+    /// @return The position of the feet, or nothing if `center` is inside of a solid or outside of
+    /// the level, or if it is too narrow there
+    [[nodiscard]] std::optional<glm::vec3> find_room(const glm::vec3& center, float eye_height,
+                                                     const capsule& shape) const;
+
+private:
+    friend class character;
+
+    struct impl;
+    std::unique_ptr<impl> impl_;
+};
+
+/// @brief A body that only goes where it is told to, but slides along walls and walks up steps.
+export class character
+{
+public:
+    /// @param feet From physics_world::find_room()
+    character(physics_world& world, const glm::vec3& feet, const capsule& shape);
+    ~character();
+    character(character&&) noexcept;
+    character& operator=(character&&) noexcept;
+
+    /// @brief Changes the size, unless there is no room for it.
+    void resize(const capsule& shape);
+
+    /// @param velocity In units per second. It needs no downward part to stay on the ground.
+    /// @param step_height Of the highest step that can be walked up or down
+    void move(const glm::vec3& velocity, float step_height, std::chrono::duration<float> dt);
+
+    /// @return The position of the feet
+    [[nodiscard]] glm::vec3 position() const;
+
+    /// @brief How fast the last move() really was.
+    [[nodiscard]] glm::vec3 velocity() const noexcept;
+
+    /// @brief Whether it stands on something that isn't too steep.
+    [[nodiscard]] bool is_on_ground() const;
+
+private:
+    struct impl;
+    std::unique_ptr<impl> impl_;
+};
+
+} // namespace gdemo

@@ -100,6 +100,8 @@ static_assert(sizeof(node) == 44);
 /// @brief A convex part of space.
 export struct leaf {
     static constexpr std::int32_t solid = 1 << 0;
+    static constexpr std::int32_t window = 1 << 1;
+    static constexpr std::int32_t clip = 1 << 6; // Solid, but nothing is drawn
 
     std::int32_t contents; // Flags
     glm::vec3 mins;
@@ -112,6 +114,12 @@ export struct leaf {
     std::int32_t area;
     std::int32_t first_side; // Into leaf_sides; -1 if there are none
     std::int32_t n_sides;
+
+    /// @brief Whether nothing can get in. These are the only leafs with sides.
+    [[nodiscard]] constexpr bool is_impassable() const noexcept
+    {
+        return (contents & (solid | window | clip)) != 0;
+    }
 };
 static_assert(sizeof(leaf) == 60);
 
