@@ -57,9 +57,9 @@ private:
     shader particle_sort_comp_;
     shader particles_vert_;
     shader particles_frag_;
-    node_handle<buffer_resource> emitter_buffer_;
-    node_handle<buffer_resource> slot_buffer_;
-    node_handle<texture_resource> noise_;
+    buffer_resource& emitter_buffer_;
+    buffer_resource& slot_buffer_;
+    texture_resource& noise_;
 
     std::vector<level_effects::emitter> emitters_;
     std::vector<std::string> triggers_;      // One for each emitter
@@ -100,9 +100,9 @@ particles::particles(const device& dev, render_graph& graph,
         slot_emitters_.resize(
             std::max(std::bit_ceil(slot_emitters_.size()), std::size_t{sort_part}), no_emitter);
     }
-    emitter_buffer_->schedule_upload(std::span<const level_effects::emitter>{emitters_});
-    slot_buffer_->schedule_upload(std::span<const std::uint32_t>{slot_emitters_});
-    noise_->schedule_upload(cloud_noise(noise_size));
+    emitter_buffer_.schedule_upload(std::span<const level_effects::emitter>{emitters_});
+    slot_buffer_.schedule_upload(std::span<const std::uint32_t>{slot_emitters_});
+    noise_.schedule_upload(cloud_noise(noise_size));
 }
 
 void particles::update(std::span<const signal> signals)
@@ -125,7 +125,7 @@ void particles::update(std::span<const signal> signals)
         }
     }
     if (has_changed) {
-        emitter_buffer_->schedule_upload(std::span<const level_effects::emitter>{emitters_});
+        emitter_buffer_.schedule_upload(std::span<const level_effects::emitter>{emitters_});
     }
 }
 
@@ -167,65 +167,66 @@ image_version particles::add_stages(render_graph& graph, const scene_view& view,
         return picture.color;
     }
     const auto set_up = [&](auto& stage) {
-        stage->time_as("particles");
-        stage->set_condition(view.when([this] { return is_enabled_; }));
-        stage->read(view.uniforms);
-        stage->bind_buffer(view.uniforms, 0);
+        stage.time_as("particles");
+        stage.read(view.uniforms);
+        stage.bind_buffer(view.uniforms, 0);
     };
-    const auto add_buffer = [&](std::string_view name, vk::BufferUsageFlags usage) {
+    const auto add_buffer = [&](std::string_view name,
+                                vk::BufferUsageFlags usage) -> buffer_resource& {
         return graph.add<buffer_resource>(std::format("{}: {}", view.name, name),
                                           vk::BufferUsageFlagBits::eStorageBuffer | usage);
     };
 
-    auto particles = add_buffer("particles", {});
-    particles->reserve<particle>(count);
-    auto order = add_buffer("particle order", {});
-    order->reserve<std::array<std::uint32_t, 2>>(count);
+    auto& particles = add_buffer("particles", {});
+    particles.reserve<particle>(count);
+    auto& order = add_buffer("particle order", {});
+    order.reserve<std::array<std::uint32_t, 2>>(count);
 
     // The shader counts the vertices
     static constexpr vk::DrawIndirectCommand nothing{0, 1, 0, 0};
-    auto command = add_buffer("particle draw command", vk::BufferUsageFlagBits::eIndirectBuffer);
-    command->upload_every_frame(std::span<const vk::DrawIndirectCommand>{&nothing, 1});
+    auto& command = add_buffer("particle draw command", vk::BufferUsageFlagBits::eIndirectBuffer);
+    command.upload_every_frame(std::span<const vk::DrawIndirectCommand>{&nothing, 1});
 
-    auto simulate = graph.add<compute_stage>(std::format("{}: simulate particles", view.name));
+    auto& simulate = graph.add<compute_stage>(std::format("{}: simulate particles", view.name));
     set_up(simulate);
-    simulate->set_shader(particles_comp_);
-    simulate->read(emitter_buffer_);
-    simulate->bind_buffer(emitter_buffer_, 1);
-    simulate->read(slot_buffer_);
-    simulate->bind_buffer(slot_buffer_, 2);
-    simulate->bind_buffer(particles, 3);
-    simulate->bind_buffer(order, 4);
-    simulate->bind_buffer(command, 5);
-    simulate->set_on_record([count](const compute_pass&, const vk::raii::CommandBuffer& cmd_buf) {
+    simulate.set_shader(particles_comp_);
+    simulate.read(emitter_buffer_);
+    simulate.bind_buffer(emitter_buffer_, 1);
+    simulate.read(slot_buffer_);
+    simulate.bind_buffer(slot_buffer_, 2);
+    simulate.bind_buffer(particles, 3);
+    simulate.bind_buffer(order, 4);
+    simulate.bind_buffer(command, 5);
+    simulate.set_on_record([count](const compute_pass&, const vk::raii::CommandBuffer& cmd_buf) {
         cmd_buf.dispatch((count + 63) / 64, 1, 1);
     });
-    const buffer_version simulated = simulate->write(particles);
-    const buffer_version counted = simulate->write(command);
+    const buffer_version simulated = simulate.write(particles);
+    const buffer_version counted = simulate.write(command);
 
-    auto sort = graph.add<compute_stage>(std::format("{}: sort particles", view.name));
+    auto& sort = graph.add<compute_stage>(std::format("{}: sort particles", view.name));
     set_up(sort);
-    sort->set_shader(particle_sort_comp_);
-    sort->bind_buffer(order, 1);
-    sort->add_push_constant_range({vk::ShaderStageFlagBits::eCompute, 0, sizeof(sort_constants)});
-    sort->set_on_record([count](const compute_pass& pass, const vk::raii::CommandBuffer& cmd_buf) {
+    sort.set_shader(particle_sort_comp_);
+    sort.bind_buffer(order, 1);
+    sort.add_push_constant_range({vk::ShaderStageFlagBits::eCompute, 0, sizeof(sort_constants)});
+    sort.set_on_record([count](const compute_pass& pass, const vk::raii::CommandBuffer& cmd_buf) {
         record_sort(pass, cmd_buf, count);
     });
-    const buffer_version sorted = sort->write(simulate->write(order));
+    const buffer_version sorted = sort.write(simulate.write(order));
 
-    auto draw = graph.add<graphics_stage>(std::format("{}: particles", view.name));
+    auto& draw = graph.add<graphics_stage>(std::format("{}: particles", view.name));
     set_up(draw);
-    draw->add_shader(particles_vert_);
-    draw->add_shader(particles_frag_);
-    draw->read(simulated);
-    draw->bind_buffer(particles, 1);
-    draw->read(sorted);
-    draw->bind_buffer(order, 2);
-    draw->bind_texture(noise_, 3);
-    draw->bind_texture(picture.depth, 4);
-    draw->read(counted);
+    draw.set_condition([this] { return is_enabled_; });
+    draw.add_shader(particles_vert_);
+    draw.add_shader(particles_frag_);
+    draw.read(simulated);
+    draw.bind_buffer(particles, 1);
+    draw.read(sorted);
+    draw.bind_buffer(order, 2);
+    draw.bind_texture(noise_, 3);
+    draw.bind_texture(picture.depth, 4);
+    draw.read(counted);
     // Premultiplied, so one pipeline draws smoke, which hides things, and flames, which don't
-    draw->set_blend_attachment({
+    draw.set_blend_attachment({
         true,
         vk::BlendFactor::eOne,
         vk::BlendFactor::eOneMinusSrcAlpha,
@@ -234,11 +235,11 @@ image_version particles::add_stages(render_graph& graph, const scene_view& view,
         vk::BlendFactor::eOne,
         vk::BlendOp::eAdd,
     });
-    draw->set_on_record([&graph, command = buffer_version{command}](
-                            const graphics_pass&, const vk::raii::CommandBuffer& cmd_buf) {
-        cmd_buf.drawIndirect(graph.buffer(command), 0, 1, sizeof(vk::DrawIndirectCommand));
-    });
-    return draw->write(picture.color, load_op::load);
+    draw.set_on_record(
+        [&graph, &command](const graphics_pass&, const vk::raii::CommandBuffer& cmd_buf) {
+            cmd_buf.drawIndirect(graph.buffer(command), 0, 1, sizeof(vk::DrawIndirectCommand));
+        });
+    return draw.write(picture.color, load_op::load);
 }
 
 } // namespace gdemo

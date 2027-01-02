@@ -42,19 +42,8 @@ inline constexpr vk::Format hdr_format = vk::Format::eR16G16B16A16Sfloat;
 
 /// @brief A camera that the level is drawn for, as seen by the effects that are added to it.
 struct scene_view {
-    std::string_view name;                        // Goes into the names of the stages
-    const node_handle<buffer_resource>& uniforms; // The frame_uniforms of the camera
-    std::function<bool()> is_drawn;               // In this frame. If empty, it always is.
-
-    /// @brief The condition of a stage that also depends on `enabled`.
-    template <std::predicate Enabled>
-    [[nodiscard]] std::function<bool()> when(Enabled enabled) const
-    {
-        if (!is_drawn) {
-            return enabled;
-        }
-        return [enabled, is_drawn = is_drawn] { return enabled() && is_drawn(); };
-    }
+    std::string_view name;           // Goes into the names of the stages
+    const buffer_resource& uniforms; // The frame_uniforms of the camera
 };
 
 /// @brief What has been drawn for a scene_view so far.

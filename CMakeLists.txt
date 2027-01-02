@@ -143,6 +143,7 @@ set(SOURCE_FILES
   gdemo/scene/fog_lights.cppm
   gdemo/scene/level_geometry.cppm
   gdemo/scene/level_scene.cppm
+  gdemo/scene/level_view.cppm
   gdemo/scene/lighting.cppm
   gdemo/scene/mirrors.cppm
   gdemo/scene/particles.cppm
@@ -152,14 +153,19 @@ set(SOURCE_FILES
   gdemo/stage_time.cppm
   gdemo/trigger_volume.cppm
   gdemo/vk/api_c_str.cppm
+  gdemo/vk/barrier_plan.cppm
   gdemo/vk/debug_ui.cppm
   gdemo/vk/device.cppm
   gdemo/vk/frame_context.cppm
+  gdemo/vk/frame_plan.cppm
   gdemo/vk/gpu_image.cppm
   gdemo/vk/gpu_memory_buffer.cppm
   gdemo/vk/instance.cppm
   gdemo/vk/pipeline.cppm
   gdemo/vk/render_graph.cppm
+  gdemo/vk/render_graph_recording.cppm
+  gdemo/vk/render_graph_setup.cppm
+  gdemo/vk/render_stage.cppm
   gdemo/vk/renderer.cppm
   gdemo/vk/shader.cppm
   gdemo/vk/swapchain.cppm
@@ -172,7 +178,11 @@ set(SOURCE_FILES
 # These run at compile time
 option(ENABLE_TESTS "Build the tests along with the demo" ON)
 if(ENABLE_TESTS)
-  list(APPEND SOURCE_FILES tests/triggers.cppm)
+  list(APPEND SOURCE_FILES
+    tests/barrier_plan.cppm
+    tests/frame_plan.cppm
+    tests/triggers.cppm
+  )
 endif()
 
 # Compile the shaders. The sources pull the SPIR-V in with #embed.
@@ -184,7 +194,10 @@ set(SHADER_FILES
   shaders/corona.comp
   shaders/corona.frag
   shaders/corona.vert
+  shaders/cull_early.comp
+  shaders/cull_late.comp
   shaders/debug_ui.frag
+  shaders/depth_pyramid.comp
   shaders/fog_light.frag
   shaders/fog_light.vert
   shaders/fullscreen.vert

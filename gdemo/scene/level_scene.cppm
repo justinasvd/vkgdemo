@@ -13,6 +13,7 @@ import :level_effects;
 import :level_geometry;
 import :level_lights;
 import :level_mesh;
+import :level_view;
 import :lighting;
 import :mirrors;
 import :particles;
@@ -37,6 +38,7 @@ export struct picture_settings {
     bool bolts = true;   // And the light that they give off
     bool lights = true;  // Otherwise there are only the lightmaps
     bool shadows = true; // Otherwise the static lights stay in the lightmaps
+    bool culling = true; // Changes nothing but the time that it takes
 };
 
 /// @brief What the simulation wants to show.
@@ -72,6 +74,9 @@ public:
         vk::PhysicalDeviceFeatures res;
         res.shaderClipDistance = true;
         res.depthClamp = true;
+        res.multiDrawIndirect = true;
+        res.drawIndirectFirstInstance = true;
+        res.shaderStorageImageArrayDynamicIndexing = true;
         return res;
     }
 
@@ -88,8 +93,9 @@ public:
 private:
     void update_uniforms(const frame_view& view, vk::Extent2D extent);
 
-    node_handle<buffer_resource> uniform_buffer_;
+    buffer_resource& uniform_buffer_;
     level_geometry geometry_;
+    level_view level_view_;
     lighting lighting_;
     mirrors mirrors_;
     particles particles_;
@@ -107,6 +113,7 @@ level_scene::level_scene(const device& dev, render_graph& graph, level_mesh mesh
     : uniform_buffer_(
           graph.add<buffer_resource>("frame uniforms", vk::BufferUsageFlagBits::eUniformBuffer))
     , geometry_(dev, graph, std::move(mesh))
+    , level_view_("level", graph, geometry_)
     , lighting_(dev, graph, geometry_, std::move(lights))
     , mirrors_(dev, graph, geometry_)
     , particles_(dev, graph, std::move(effects.emitters), std::move(effects.triggers))
@@ -116,19 +123,19 @@ level_scene::level_scene(const device& dev, render_graph& graph, level_mesh mesh
     , post_processing_(dev)
 {
     // Tells the graph the size; update() fills them in
-    uniform_buffer_->schedule_upload(std::span<const frame_uniforms>{&uniforms_, 1});
+    uniform_buffer_.schedule_upload(std::span<const frame_uniforms>{&uniforms_, 1});
 }
 
 image_version level_scene::add_stages(render_graph& graph, const image_version& target)
 {
-    auto color = graph.add<image_resource>("scene", vk::ImageUsageFlagBits::eColorAttachment |
-                                                        vk::ImageUsageFlagBits::eSampled);
-    color->format(hdr_format);
+    auto& color = graph.add<image_resource>("scene", vk::ImageUsageFlagBits::eColorAttachment |
+                                                         vk::ImageUsageFlagBits::eSampled);
+    color.format(hdr_format);
 
-    auto depth =
+    auto& depth =
         graph.add<image_resource>("depth buffer", vk::ImageUsageFlagBits::eDepthStencilAttachment |
                                                       vk::ImageUsageFlagBits::eSampled);
-    depth->format(vk::Format::eD32Sfloat);
+    depth.format(vk::Format::eD32Sfloat);
 
     const auto add_effects = [&](const scene_view& view, scene_images picture) {
         picture.color = particles_.add_stages(graph, view, picture);
@@ -151,24 +158,20 @@ image_version level_scene::add_stages(render_graph& graph, const image_version& 
         load = load_op::load;
     }
 
-    auto level = graph.add<graphics_stage>("level");
-    geometry_.set_up(*level, uniform_buffer_, lights);
-    level->set_on_record([this](const graphics_pass& pass, const vk::raii::CommandBuffer& cmd_buf) {
-        geometry_.draw(pass, cmd_buf, uniforms_.eye, mirrors_.visible());
-    });
-    picture.color = level->write(picture.color, load);
-    picture.depth = level->write(picture.depth, load);
-
-    return post_processing_.add_stages(
-        graph, add_effects({.name = "level", .uniforms = uniform_buffer_, .is_drawn = {}}, picture),
-        target);
+    const scene_view view{.name = "level", .uniforms = uniform_buffer_};
+    picture = level_view_.add_stages(graph, view, lights, picture, load);
+    return post_processing_.add_stages(graph, add_effects(view, picture), target);
 }
 
 void level_scene::update(const frame_view& view, vk::Extent2D extent)
 {
     geometry_.update(view.model_transforms, view.time);
     update_uniforms(view, extent);
-    mirrors_.update(uniforms_, extent);
+    mirrors_.update(uniforms_, extent, view.picture.culling);
+    level_view_.update(uniforms_.eye, {.extent = extent,
+                                       .area = {{}, extent},
+                                       .skipped_mirror = mirrors_.visible(),
+                                       .culling = view.picture.culling});
     const std::array views{&std::as_const(uniforms_), &mirrors_.uniforms()};
     lighting_.update(view.time, uniforms_.light_mode, view.picture.bolts,
                      std::span{views}.first(mirrors_.visible() ? 2 : 1));
@@ -217,7 +220,7 @@ void level_scene::update_uniforms(const frame_view& view, vk::Extent2D extent)
                                                    : light_mode::shadowed;
     uniforms_.surface_glow = view.picture.surface_glow;
 
-    uniform_buffer_->schedule_upload(std::span<const frame_uniforms>{&uniforms_, 1});
+    uniform_buffer_.schedule_upload(std::span<const frame_uniforms>{&uniforms_, 1});
 }
 
 } // namespace gdemo

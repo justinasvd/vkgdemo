@@ -71,8 +71,16 @@ private:
     application(bsp::file file, const std::string& title, unsigned int width, unsigned int height,
                 window::creation_mode mode, present_policy policy,
                 std::optional<unsigned int> gpu_index)
-        : application(build_level_lights(file), std::move(file), title, width, height, mode, policy,
-                      gpu_index)
+        // Braces, because they evaluate the lights before the file is moved from. Parentheses leave
+        // the order open.
+        : application{build_level_lights(file),
+                      std::move(file),
+                      title,
+                      width,
+                      height,
+                      mode,
+                      policy,
+                      gpu_index}
     {
     }
 
@@ -374,6 +382,7 @@ void application::show_settings()
         ImGui::BeginDisabled(!p.lights);
         ImGui::Checkbox("Shadows", &p.shadows);
         ImGui::EndDisabled();
+        ImGui::Checkbox("GPU culling", &p.culling);
         if (ImGui::Button("Reset##picture")) {
             p = {};
         }

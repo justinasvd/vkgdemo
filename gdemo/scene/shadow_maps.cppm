@@ -106,9 +106,9 @@ private:
 
     shader shadow_vert_;
     const level_geometry& geometry_;
-    node_handle<image_resource> image_;
-    node_handle<buffer_resource> vertex_buffer_;
-    node_handle<buffer_resource> index_buffer_;
+    image_resource& image_;
+    buffer_resource& vertex_buffer_;
+    buffer_resource& index_buffer_;
 
     std::vector<shadow_caster> lights_;
     std::vector<shadow_tile> tiles_;
@@ -175,14 +175,14 @@ shadow_maps::shadow_maps(const device& dev, render_graph& graph, const level_geo
     , outdated_(lights_.size(), (1u << side_count) - 1)
 {
     place_tiles(dev);
-    image_->format(vk::Format::eD16Unorm);
-    image_->compare(vk::CompareOp::eLessOrEqual);
-    image_->persist(extent_);
+    image_.format(vk::Format::eD16Unorm);
+    image_.compare(vk::CompareOp::eLessOrEqual);
+    image_.persist(extent_);
 
     collect_indices();
-    vertex_buffer_->add_vertex_attribute(vk::Format::eR32G32B32Sfloat, 0);
-    vertex_buffer_->schedule_upload(std::span<const glm::vec3>{positions_});
-    index_buffer_->schedule_upload(std::span<const std::uint32_t>{indices_});
+    vertex_buffer_.add_vertex_attribute(vk::Format::eR32G32B32Sfloat, 0);
+    vertex_buffer_.schedule_upload(std::span<const glm::vec3>{positions_});
+    index_buffer_.schedule_upload(std::span<const std::uint32_t>{indices_});
     spdlog::debug("Shadows: {} lights in {}x{} texels, {} triangles", lights_.size(), extent_.width,
                   extent_.height, indices_.size() / 3);
 }
@@ -329,18 +329,18 @@ void shadow_maps::collect_indices()
 
 image_version shadow_maps::add_stage(render_graph& graph)
 {
-    auto stage = graph.add<graphics_stage>("shadows");
+    auto& stage = graph.add<graphics_stage>("shadows");
     // Lamps often hang so close to something that the near plane would let the light through it
-    stage->set_options(graphics_stage::options::depth_test | graphics_stage::options::depth_write |
-                       graphics_stage::options::depth_clamp);
-    stage->read(vertex_buffer_);
-    stage->bind_buffer(vertex_buffer_, 0);
-    stage->read(index_buffer_);
-    stage->add_shader(shadow_vert_);
-    stage->add_push_constant_range({vk::ShaderStageFlagBits::eVertex, 0, sizeof(shadow_constants)});
-    stage->set_condition([this] { return !draws_.empty(); });
-    stage->set_on_record(std::bind_front(&shadow_maps::draw, this));
-    return stage->write(image_, load_op::load);
+    stage.set_options(graphics_stage::options::depth_test | graphics_stage::options::depth_write |
+                      graphics_stage::options::depth_clamp);
+    stage.read(vertex_buffer_);
+    stage.bind_buffer(vertex_buffer_, 0);
+    stage.read(index_buffer_);
+    stage.add_shader(shadow_vert_);
+    stage.add_push_constant_range({vk::ShaderStageFlagBits::eVertex, 0, sizeof(shadow_constants)});
+    stage.set_condition([this] { return !draws_.empty(); });
+    stage.set_on_record(std::bind_front(&shadow_maps::draw, this));
+    return stage.write(image_, load_op::load);
 }
 
 glm::vec3 shadow_maps::position(std::size_t light) const

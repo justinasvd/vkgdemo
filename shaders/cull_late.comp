@@ -1,0 +1,58 @@
+// SPDX-FileCopyrightText: 2027 Justinas V. Daugmaudis
+// SPDX-License-Identifier: BSL-1.0
+
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "culling.glsl"
+
+// Picks the faces that the early pass has missed, and hides the translucent ones that are behind
+// something
+
+layout(local_size_x = 64) in;
+
+layout(set = 0, binding = 8) uniform sampler2D depth_pyramid; // Of what the early pass has drawn
+
+bool is_hidden(screen_box box)
+{
+    const vec2 size = vec2(textureSize(depth_pyramid, 0));
+    const vec2 margin = 0.25 / size; // For rounding
+    const vec2 first = clamp(box.min.xy * 0.5 + 0.5 - margin, 0.0, 1.0);
+    const vec2 last = clamp(box.max.xy * 0.5 + 0.5 + margin, 0.0, 1.0);
+
+    // The level at which the box touches no more than two texels along each axis
+    const vec2 texels = (last - first) * size;
+    const int level = min(int(ceil(log2(max(max(texels.x, texels.y), 1.0)))),
+                          textureQueryLevels(depth_pyramid) - 1);
+    const ivec2 level_size = textureSize(depth_pyramid, level);
+    const ivec2 a = min(ivec2(first * vec2(level_size)), level_size - 1);
+    const ivec2 b = min(ivec2(last * vec2(level_size)), level_size - 1);
+    const float farthest = max(max(texelFetch(depth_pyramid, a, level).r,
+                                   texelFetch(depth_pyramid, ivec2(b.x, a.y), level).r),
+                               max(texelFetch(depth_pyramid, ivec2(a.x, b.y), level).r,
+                                   texelFetch(depth_pyramid, b, level).r));
+    return box.min.z > farthest + 1e-6;
+}
+
+void main()
+{
+    const uint i = gl_GlobalInvocationID.x;
+    if (i >= opaque_face_count + translucent_count) {
+        return;
+    }
+    screen_box box;
+    if (i >= opaque_face_count) {
+        // These have a draw call each, which already has all the indices
+        const uint command = opaque_draw_count + i - opaque_face_count;
+        const uint face = opaque_face_count + commands[command].draw - opaque_draw_count;
+        if (!is_in_view(faces[face], box) || is_hidden(box)) {
+            commands[command].instance_count = 0;
+        }
+        return;
+    }
+    const level_face face = faces[i];
+    const bool is_visible = is_in_view(face, box) && !is_hidden(box);
+    if (is_visible && visibility[i] == 0) {
+        draw(face);
+    }
+    visibility[i] = uint(is_visible);
+}

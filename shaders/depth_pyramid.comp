@@ -1,0 +1,43 @@
+// SPDX-FileCopyrightText: 2027 Justinas V. Daugmaudis
+// SPDX-License-Identifier: BSL-1.0
+
+#version 450
+
+// Fills one level of an image in which every texel holds the farthest depth of its area. Sizes are
+// rounded down, so three texels may go into one.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D depth;
+layout(set = 0, binding = 1, r32f) uniform image2D levels[16]; // Mirrors max_mip_levels
+
+layout(push_constant) uniform pyramid_constants
+{
+    int level;
+};
+
+float load_source(ivec2 p)
+{
+    return level == 0 ? texelFetch(depth, p, 0).r : imageLoad(levels[level - 1], p).r;
+}
+
+void main()
+{
+    const ivec2 size = imageSize(levels[level]);
+    const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, size))) {
+        return;
+    }
+    const ivec2 source_size = level == 0 ? textureSize(depth, 0) : imageSize(levels[level - 1]);
+
+    // Everything that this texel touches
+    const ivec2 first = p * source_size / size;
+    const ivec2 end = ((p + 1) * source_size + size - 1) / size;
+    float farthest = 0.0;
+    for (int y = first.y; y != end.y; ++y) {
+        for (int x = first.x; x != end.x; ++x) {
+            farthest = max(farthest, load_source(ivec2(x, y)));
+        }
+    }
+    imageStore(levels[level], p, vec4(farthest));
+}

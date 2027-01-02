@@ -1,0 +1,27 @@
+// SPDX-FileCopyrightText: 2027 Justinas V. Daugmaudis
+// SPDX-License-Identifier: BSL-1.0
+
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "culling.glsl"
+
+// Picks the faces that were visible in the last frame, because these hide most of the others
+
+layout(local_size_x = 64) in;
+
+void main()
+{
+    const uint i = gl_GlobalInvocationID.x;
+    if (i >= opaque_face_count) {
+        return;
+    }
+    if (visibility[i] != 0) {
+        const level_face face = faces[i];
+        screen_box box;
+        if (is_in_view(face, box)) {
+            draw(face);
+        } else {
+            visibility[i] = 0;
+        }
+    }
+}

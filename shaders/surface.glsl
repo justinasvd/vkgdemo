@@ -6,7 +6,7 @@
 #include "lights.glsl"
 
 layout(set = 0, binding = 1) uniform sampler2DArray lightmaps;
-layout(set = 1, binding = 0) uniform sampler2DArray albedo;
+layout(set = 0, binding = 6) uniform sampler2DArray albedo[];
 
 layout(location = 0) in vec2 in_uv;
 layout(location = 1) in vec2 in_light_uv;
@@ -16,6 +16,9 @@ layout(location = 4) flat in float in_light_step;
 layout(location = 5) flat in uvec4 in_light_styles;
 layout(location = 6) flat in float in_glow;
 layout(location = 7) in vec3 in_normal; // Zero if lights don't matter
+layout(location = 8) flat in uint in_texture_index;
+layout(location = 9) flat in uint in_kind;
+layout(location = 10) flat in texture_shift in_shift;
 
 const uint no_style = 255;
 
@@ -50,12 +53,15 @@ vec3 light()
 vec4 sample_albedo()
 {
     const float two_pi = 6.28318530718;
-    vec2 uv = in_uv + scroll;
-    uv.x -= sway.x * cos(two_pi * uv.y + sway_phase.x);
-    uv.y -= sway.y * cos(two_pi * uv.x + sway_phase.y);
+    vec2 uv = in_uv + in_shift.scroll;
+    uv.x -= in_shift.sway.x * cos(two_pi * uv.y + in_shift.sway_phase.x);
+    uv.y -= in_shift.sway.y * cos(two_pi * uv.x + in_shift.sway_phase.y);
+    // Pixels of several draw calls may be shaded together
+    const uint i = in_texture_index;
+    const vec2 flow = in_shift.flow;
     if (flow == vec2(0.0)) {
-        return texture(albedo, vec3(uv, 0.0));
+        return texture(albedo[nonuniformEXT(i)], vec3(uv, 0.0));
     }
-    return 0.5 * (texture(albedo, vec3(uv.x + flow.x, uv.y, 0.0)) +
-                  texture(albedo, vec3(uv.x, uv.y + flow.y, 0.0)));
+    return 0.5 * (texture(albedo[nonuniformEXT(i)], vec3(uv.x + flow.x, uv.y, 0.0)) +
+                  texture(albedo[nonuniformEXT(i)], vec3(uv.x, uv.y + flow.y, 0.0)));
 }

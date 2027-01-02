@@ -24,7 +24,7 @@ The following versions are required to compile the code:
   `CMAKE_EXPERIMENTAL_CXX_IMPORT_STD` than the one in `CMakeLists.txt`.
 * Ninja, because CMake's Makefile generator doesn't support modules
 * GCC 16.2, or Clang 21.1 and later with libstdc++ from GCC 16.2.
-* Vulkan 1.4.327, and a GPU driver that supports Vulkan 1.3
+* Vulkan 1.4.327, and a GPU driver that supports Vulkan 1.3 and descriptor indexing
 * SDL3
 * Jolt Physics 5.7
 

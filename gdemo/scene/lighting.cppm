@@ -85,8 +85,8 @@ private:
     shadow_maps shadow_maps_;
     std::vector<gpu_light> gpu_lights_; // First the static ones
     std::vector<std::uint32_t> grid_;
-    node_handle<buffer_resource> light_buffer_;
-    node_handle<buffer_resource> grid_buffer_;
+    buffer_resource& light_buffer_;
+    buffer_resource& grid_buffer_;
 };
 
 [[nodiscard]] static std::vector<shadow_caster> shadow_casters(const level_lights& lights)
@@ -135,8 +135,8 @@ lighting::lighting(const device& dev, render_graph& graph, const level_geometry&
     if (gpu_lights_.empty()) {
         gpu_lights_.emplace_back(); // Buffers can't be empty. No cell refers to it.
     }
-    light_buffer_->schedule_upload(std::span<const gpu_light>{gpu_lights_});
-    grid_buffer_->schedule_upload(std::span<const std::uint32_t>{grid_});
+    light_buffer_.schedule_upload(std::span<const gpu_light>{gpu_lights_});
+    grid_buffer_.schedule_upload(std::span<const std::uint32_t>{grid_});
 }
 
 std::vector<std::uint32_t> lighting::build_grid() const
@@ -241,7 +241,7 @@ void lighting::update(std::chrono::duration<float> time, light_mode mode, bool b
         dynamic[i].reach = bolts || !l.bolt ? now.reach : 0.0f;
         dynamic[i].color = now.color;
     }
-    light_buffer_->schedule_upload(std::span<const gpu_light>{gpu_lights_});
+    light_buffer_.schedule_upload(std::span<const gpu_light>{gpu_lights_});
 }
 
 } // namespace gdemo

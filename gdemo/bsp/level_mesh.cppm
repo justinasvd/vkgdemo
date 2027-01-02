@@ -66,6 +66,14 @@ export struct level_mesh {
         bool see_through = false;            // As opposed to one that is solid apart from holes
     };
 
+    /// @brief A part of a batch that is either visible or not, as far as culling is concerned.
+    struct face {
+        std::uint32_t batch = 0; // Index into the opaque ones, followed by the translucent ones
+        std::uint32_t first_index = 0;
+        std::uint32_t index_count = 0;
+        glm::vec3 normal{}; // While its model is at rest
+    };
+
     /// @brief Mirror faces that share a reflection, because they lie in the same plane.
     struct mirror {
         std::uint32_t model = 0; // Index of a bsp::model
@@ -87,6 +95,7 @@ export struct level_mesh {
     std::vector<batch> opaque;      // One for each texture of a model
     std::vector<batch> translucent; // One for each face, because these have to be sorted
     std::vector<mirror> mirrors;    // Their faces are among the translucent ones
+    std::vector<face> faces;        // In the order of their batches
 
     std::vector<std::uint32_t> occluder_indices;
     std::vector<occluder> occluders; // At most one for each model
@@ -532,9 +541,13 @@ export [[nodiscard]] level_mesh build_level_mesh(const bsp::file& file, const le
                           static_cast<std::uint32_t>(i));
     }
 
-    // Indices by model and texture
-    std::map<std::pair<std::uint32_t, std::uint32_t>, std::vector<std::uint32_t>> opaque;
+    struct opaque_batch {
+        std::vector<std::uint32_t> indices;
+        std::vector<level_mesh::face> faces;
+    };
+    std::map<std::pair<std::uint32_t, std::uint32_t>, opaque_batch> opaque; // By model and texture
     std::vector<std::uint32_t> translucent_indices;
+    std::vector<level_mesh::face> translucent_faces;
     std::map<std::uint32_t, std::vector<std::uint32_t>> occluders; // By model
 
     std::vector<glm::vec3> positions; // Of the vertices of one face
@@ -645,18 +658,25 @@ export [[nodiscard]] level_mesh build_level_mesh(const bsp::file& file, const le
         const std::uint32_t texture = is_sky ? *mesh.sky_texture : use_texture(ti.texture);
         const bool blend = (ti.has(translucent) && !is_sky) || is_mirror;
         const std::uint32_t model = model_of_face[face_index];
-        auto& indices = blend ? translucent_indices : opaque[{model, texture}];
+        auto& indices = blend ? translucent_indices : opaque[{model, texture}].indices;
+        level_mesh::face face{.first_index = static_cast<std::uint32_t>(indices.size()),
+                              .index_count = static_cast<std::uint32_t>(fc.n_verts - 2) * 3,
+                              .normal = normal};
         if (blend) {
+            face.batch = static_cast<std::uint32_t>(mesh.translucent.size());
+            translucent_faces.push_back(face);
             mesh.translucent.push_back({
                 .model = model,
                 .texture = texture,
-                .first_index = static_cast<std::uint32_t>(indices.size()),
-                .index_count = static_cast<std::uint32_t>(fc.n_verts - 2) * 3,
+                .first_index = face.first_index,
+                .index_count = face.index_count,
                 .center = center,
                 .mirror = is_mirror ? std::optional{use_mirror(mesh.mirrors, file, fc, model)}
                                     : std::nullopt,
                 .see_through = mesh.vertices.back().color[3] != 255,
             });
+        } else {
+            opaque[{model, texture}].faces.push_back(face);
         }
         // A face with nothing solid behind it is the surface of a liquid, or some other thin sheet.
         // The level compiler let the light through as well.
@@ -671,15 +691,20 @@ export [[nodiscard]] level_mesh build_level_mesh(const bsp::file& file, const le
         }
     }
 
-    for (const auto& [key, indices] : opaque) {
+    for (const auto& [key, batch] : opaque) {
         const auto& [model, texture] = key;
+        for (level_mesh::face face : batch.faces) {
+            face.batch = static_cast<std::uint32_t>(mesh.opaque.size());
+            face.first_index += static_cast<std::uint32_t>(mesh.indices.size());
+            mesh.faces.push_back(face);
+        }
         mesh.opaque.push_back({
             .model = model,
             .texture = texture,
             .first_index = static_cast<std::uint32_t>(mesh.indices.size()),
-            .index_count = static_cast<std::uint32_t>(indices.size()),
+            .index_count = static_cast<std::uint32_t>(batch.indices.size()),
         });
-        mesh.indices.append_range(indices);
+        mesh.indices.append_range(batch.indices);
     }
     for (const auto& [model, indices] : occluders) {
         mesh.occluders.push_back({
@@ -691,6 +716,11 @@ export [[nodiscard]] level_mesh build_level_mesh(const bsp::file& file, const le
     }
     for (level_mesh::batch& b : mesh.translucent) {
         b.first_index += static_cast<std::uint32_t>(mesh.indices.size());
+    }
+    for (level_mesh::face face : translucent_faces) {
+        face.batch += static_cast<std::uint32_t>(mesh.opaque.size());
+        face.first_index += static_cast<std::uint32_t>(mesh.indices.size());
+        mesh.faces.push_back(face);
     }
     mesh.indices.append_range(translucent_indices);
     if (mesh.indices.empty()) {

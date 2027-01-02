@@ -131,8 +131,9 @@ private:
 
 [[nodiscard]] static image_version add_back_buffer(render_graph& graph)
 {
-    auto image = graph.add<image_resource>("back buffer", vk::ImageUsageFlagBits::eColorAttachment);
-    image->bind_to_swapchain();
+    auto& image =
+        graph.add<image_resource>("back buffer", vk::ImageUsageFlagBits::eColorAttachment);
+    image.bind_to_swapchain();
     return image;
 }
 

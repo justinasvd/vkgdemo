@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 
 #version 450
+#extension GL_EXT_nonuniform_qualifier : require
 #extension GL_GOOGLE_include_directive : require
 #include "level.glsl"
 #include "srgb.glsl"
@@ -22,7 +23,8 @@ vec3 sample_sky(vec3 d)
         st = d.z < 0.0 ? vec3(vec2(d.x, -d.y) / a.z, 4.0) : vec3(vec2(-d.x, -d.y) / a.z, 5.0);
     }
     // Derivatives are wrong where two sides meet
-    return textureLod(albedo, vec3(st.xy * 0.5 + 0.5, st.z), 0.0).rgb;
+    const vec3 uv = vec3(st.xy * 0.5 + 0.5, st.z);
+    return textureLod(albedo[nonuniformEXT(in_texture_index)], uv, 0.0).rgb;
 }
 
 // Makes what gives off light brighter than white. The textures end at white, so this stretches the
@@ -34,13 +36,13 @@ vec3 glowing(vec3 c)
 
 void main()
 {
-    if (kind == kind_sky) {
+    if (in_kind == kind_sky) {
         out_color = vec4(glowing(to_linear(sample_sky(sky_rotation * in_view_dir))), 1.0);
         return;
     }
 
     vec4 tex = sample_albedo();
-    if (kind == kind_opaque) {
+    if (in_kind == kind_opaque) {
         out_color = vec4(glowing(to_linear(tex.rgb * light())), 1.0);
         return;
     }

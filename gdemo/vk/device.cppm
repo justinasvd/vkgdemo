@@ -34,7 +34,8 @@ export class [[nodiscard("device owns a GPU resource and must not be discarded")
     std::unique_ptr<VmaAllocator_T, vmaallocator_deleter> allocator_;
 
 public:
-    /// Picks a GPU that can draw on `surface` and supports Vulkan 1.3 and what is required.
+    /// Picks a GPU that can draw on `surface` and supports Vulkan 1.3, arrays of textures that
+    /// shaders can index freely, and what is required.
     /// @param gpu_index Index among the suitable GPUs; the best one by default
     /// @exception std::runtime_error No GPU is suitable
     /// @exception std::invalid_argument `gpu_index` is out of range
@@ -136,6 +137,23 @@ inline constexpr std::uint32_t queue_family_npos = std::numeric_limits<std::uint
                               [](vk::Bool32 has, vk::Bool32 needs) { return has || !needs; });
 }
 
+// For draw calls that use many textures. They are optional, but every GPU for the desktop has them.
+[[nodiscard]] static vk::PhysicalDeviceVulkan12Features texture_array_features() noexcept
+{
+    vk::PhysicalDeviceVulkan12Features res;
+    res.runtimeDescriptorArray = true;
+    res.shaderSampledImageArrayNonUniformIndexing = true;
+    return res;
+}
+
+[[nodiscard]] static bool supports_texture_arrays(const vk::raii::PhysicalDevice& dev)
+{
+    const auto features =
+        dev.getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan12Features>()
+            .get<vk::PhysicalDeviceVulkan12Features>();
+    return features.runtimeDescriptorArray && features.shaderSampledImageArrayNonUniformIndexing;
+}
+
 /// Takes the one with the given index or else the highest rated GPU among the suitable ones.
 /// @param[in,out] enabled_features In: what is required. Out: all that the GPU supports.
 [[nodiscard]] static vk::raii::PhysicalDevice select_physical_device(
@@ -149,7 +167,8 @@ inline constexpr std::uint32_t queue_family_npos = std::numeric_limits<std::uint
         // Is too old, can't draw on this surface, or lacks a feature
         if (dev.getProperties().apiVersion < instance::required_api_version ||
             select_graphics_queue_family(dev, surface) == queue_family_npos ||
-            !supports_features(dev.getFeatures(), enabled_features))
+            !supports_features(dev.getFeatures(), enabled_features) ||
+            !supports_texture_arrays(dev))
             return true;
 
         // Lacks an extension
@@ -214,10 +233,13 @@ inline constexpr std::uint32_t queue_family_npos = std::numeric_limits<std::uint
         1,
         &queue_priority,
     };
+    vk::PhysicalDeviceVulkan12Features features12 = texture_array_features();
     // Every device with Vulkan 1.3 has these
     vk::PhysicalDeviceVulkan13Features features13;
+    features13.pNext = &features12;
     features13.synchronization2 = true;
     features13.dynamicRendering = true;
+    features13.maintenance4 = true; // For the memory requirements of images that don't exist yet
 
     const vk::DeviceCreateInfo device_ci{
         {},

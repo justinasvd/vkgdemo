@@ -227,13 +227,13 @@ debug_ui::debug_ui(const window& win, const instance& inst, const device& dev,
 
 image_version debug_ui::add_stages(render_graph& graph, const image_version& picture)
 {
-    auto stage = graph.add<graphics_stage>("debug ui");
-    stage->set_on_create(
+    auto& stage = graph.add<graphics_stage>("debug ui");
+    stage.set_on_create(
         [](const graphics_pass& pass) { create_pipeline(pass.formats.create_info()); });
-    stage->set_on_record([](const graphics_pass& pass, const vk::raii::CommandBuffer& cmd_buf) {
+    stage.set_on_record([](const graphics_pass& pass, const vk::raii::CommandBuffer& cmd_buf) {
         record(*cmd_buf, pass.extent);
     });
-    return stage->write(picture, load_op::load);
+    return stage.write(picture, load_op::load);
 }
 
 void debug_ui::create_pipeline(const vk::PipelineRenderingCreateInfo& formats)

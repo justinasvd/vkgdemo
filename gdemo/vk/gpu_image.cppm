@@ -38,12 +38,40 @@ export struct image_shape {
     vk::ImageViewType view_type = vk::ImageViewType::e2D;
 };
 
+/// @brief How many mip levels it takes to get down to a single texel.
+[[nodiscard]] constexpr std::uint32_t mip_level_count(vk::Extent2D extent) noexcept
+{
+    return static_cast<std::uint32_t>(std::bit_width(std::max(extent.width, extent.height)));
+}
+
+[[nodiscard]] constexpr vk::Extent2D mip_extent(vk::Extent2D extent, std::uint32_t level) noexcept
+{
+    return {std::max(extent.width >> level, 1u), std::max(extent.height >> level, 1u)};
+}
+
+/// @brief Device memory for images that take turns in it.
+/// @details They have to go first.
+export class [[nodiscard("shared_image_memory owns GPU memory and must not be discarded")]]
+shared_image_memory
+{
+    struct deleter {
+        VmaAllocator allocator;
+        void operator()(VmaAllocation p) const noexcept { ::vmaFreeMemory(allocator, p); }
+    };
+    std::unique_ptr<VmaAllocation_T, deleter> allocation_;
+
+public:
+    shared_image_memory(const device& dev, const vk::MemoryRequirements& requirements,
+                        api_c_str name = nullptr);
+
+    [[nodiscard]] VmaAllocation allocation() const noexcept { return allocation_.get(); }
+};
+
 // An image in device memory, and a view of all of it.
 export class [[nodiscard("gpu_image owns a GPU resource and must not be discarded")]] gpu_image
 {
     VmaAllocator allocator_;
-    VmaAllocation allocation_;
-    VmaAllocationInfo allocation_info_;
+    VmaAllocation allocation_; // Null if the memory is shared
 
     vk::Image image_;
     vk::raii::ImageView image_view_;
@@ -57,6 +85,19 @@ public:
               vk::SampleCountFlagBits sample_count, vk::Extent2D extent, api_c_str name = nullptr,
               const image_shape& shape = {});
 
+    /// @brief Puts the image into memory that others use, too.
+    /// @param offset Has to fit requirements()
+    /// @param name Shown by debuggers; may be null
+    gpu_image(const device& dev, vk::Format format, vk::ImageUsageFlags usage, vk::Extent2D extent,
+              const shared_image_memory& memory, vk::DeviceSize offset, api_c_str name = nullptr,
+              const image_shape& shape = {});
+
+    /// @brief What shared memory has to provide for such an image.
+    [[nodiscard]] static vk::MemoryRequirements requirements(const device& dev, vk::Format format,
+                                                             vk::ImageUsageFlags usage,
+                                                             vk::Extent2D extent,
+                                                             const image_shape& shape = {});
+
     gpu_image(const gpu_image&) = delete;
     gpu_image& operator=(const gpu_image&) = delete;
 
@@ -69,15 +110,34 @@ public:
     [[nodiscard]] vk::ImageView view() const { return image_view_; }
 };
 
-[[nodiscard]] static vk::Image create_image(VmaAllocator alloc, vk::Format format,
-                                            vk::ImageUsageFlags usage,
-                                            vk::SampleCountFlagBits sample_count,
-                                            vk::Extent2D extent, api_c_str name,
-                                            const image_shape& shape,
-                                            VmaAllocation& allocation_, // These two are filled in
-                                            VmaAllocationInfo& allocation_info_)
+static void check(VkResult rc, const char* what)
 {
-    const vk::ImageCreateInfo image_ci{
+    if (rc != VK_SUCCESS) {
+        throw std::system_error{vk::make_error_code(std::bit_cast<vk::Result>(rc)), what};
+    }
+}
+
+shared_image_memory::shared_image_memory(const device& dev,
+                                         const vk::MemoryRequirements& requirements, api_c_str name)
+{
+    const VmaAllocationCreateInfo allocation_ci{
+        .flags = VMA_ALLOCATION_CREATE_CAN_ALIAS_BIT,
+        .usage = VMA_MEMORY_USAGE_GPU_ONLY,
+    };
+    VmaAllocation allocation{};
+    check(::vmaAllocateMemory(dev.allocator(),
+                              std::bit_cast<const VkMemoryRequirements*>(&requirements),
+                              &allocation_ci, &allocation, nullptr),
+          "vmaAllocateMemory");
+    allocation_ = {allocation, deleter{dev.allocator()}};
+    ::vmaSetAllocationName(dev.allocator(), allocation, name.c_str());
+}
+
+[[nodiscard]] static constexpr vk::ImageCreateInfo image_create_info(
+    vk::Format format, vk::ImageUsageFlags usage, vk::SampleCountFlagBits sample_count,
+    vk::Extent2D extent, const image_shape& shape) noexcept
+{
+    return {
         vk::ImageCreateFlags{},
         vk::ImageType::e2D,
         format,
@@ -92,26 +152,40 @@ public:
         vk::ImageTiling::eOptimal,
         usage,
     };
+}
 
+/// @param[out] allocation The memory of the image
+[[nodiscard]] static vk::Image create_image(VmaAllocator alloc, const vk::ImageCreateInfo& image_ci,
+                                            api_c_str name, VmaAllocation& allocation)
+{
     const VmaAllocationCreateInfo allocation_ci{
         .usage = VMA_MEMORY_USAGE_GPU_ONLY,
     };
 
     vk::Image im;
-    if (const auto rc = ::vmaCreateImage(alloc, std::bit_cast<const VkImageCreateInfo*>(&image_ci),
-                                         &allocation_ci, std::bit_cast<VkImage*>(&im), &allocation_,
-                                         &allocation_info_);
-        rc != VK_SUCCESS) {
-        throw std::system_error{vk::make_error_code(std::bit_cast<vk::Result>(rc)),
-                                "vmaCreateImage"};
-    }
-    ::vmaSetAllocationName(alloc, allocation_, name.c_str());
+    check(::vmaCreateImage(alloc, std::bit_cast<const VkImageCreateInfo*>(&image_ci),
+                           &allocation_ci, std::bit_cast<VkImage*>(&im), &allocation, nullptr),
+          "vmaCreateImage");
+    ::vmaSetAllocationName(alloc, allocation, name.c_str());
     return im;
 }
 
+[[nodiscard]] static vk::Image create_image(VmaAllocator alloc, const vk::ImageCreateInfo& image_ci,
+                                            VmaAllocation memory, vk::DeviceSize offset)
+{
+    vk::Image im;
+    check(::vmaCreateAliasingImage2(alloc, memory, offset,
+                                    std::bit_cast<const VkImageCreateInfo*>(&image_ci),
+                                    std::bit_cast<VkImage*>(&im)),
+          "vmaCreateAliasingImage2");
+    return im;
+}
+
+/// @param shape Of the view
 [[nodiscard]] vk::raii::ImageView create_image_view(const device& dev, vk::Image image,
                                                     vk::Format format, api_c_str name,
-                                                    const image_shape& shape)
+                                                    const image_shape& shape,
+                                                    std::uint32_t first_level = 0)
 {
     const vk::ImageViewCreateInfo image_view_ci{
         vk::ImageViewCreateFlags{},
@@ -121,7 +195,7 @@ public:
         vk::ComponentMapping{},
         vk::ImageSubresourceRange{
             image_aspect(format),
-            0,
+            first_level,
             shape.mip_levels,
             0,
             shape.layers,
@@ -135,16 +209,38 @@ gpu_image::gpu_image(const device& dev, vk::Format format, vk::ImageUsageFlags u
                      vk::SampleCountFlagBits sample_count, vk::Extent2D extent, api_c_str name,
                      const image_shape& shape)
     : allocator_(dev.allocator())
-    , image_(create_image(allocator_, format, usage, sample_count, extent, name, shape, allocation_,
-                          allocation_info_))
+    , image_(create_image(allocator_, image_create_info(format, usage, sample_count, extent, shape),
+                          name, allocation_))
     , image_view_(create_image_view(dev, image_, format, name, shape))
 {
+}
+
+gpu_image::gpu_image(const device& dev, vk::Format format, vk::ImageUsageFlags usage,
+                     vk::Extent2D extent, const shared_image_memory& memory, vk::DeviceSize offset,
+                     api_c_str name, const image_shape& shape)
+    : allocator_(dev.allocator())
+    , allocation_(nullptr)
+    , image_(create_image(
+          allocator_, image_create_info(format, usage, vk::SampleCountFlagBits::e1, extent, shape),
+          memory.allocation(), offset))
+    , image_view_(create_image_view(dev, image_, format, name, shape))
+{
+}
+
+vk::MemoryRequirements gpu_image::requirements(const device& dev, vk::Format format,
+                                               vk::ImageUsageFlags usage, vk::Extent2D extent,
+                                               const image_shape& shape)
+{
+    const vk::ImageCreateInfo image_ci =
+        image_create_info(format, usage, vk::SampleCountFlagBits::e1, extent, shape);
+    return dev.handle()
+        .getImageMemoryRequirements(vk::DeviceImageMemoryRequirements{&image_ci})
+        .memoryRequirements;
 }
 
 gpu_image::gpu_image(gpu_image&& rhs) noexcept
     : allocator_(rhs.allocator_)
     , allocation_(std::exchange(rhs.allocation_, nullptr))
-    , allocation_info_(rhs.allocation_info_)
     , image_(std::exchange(rhs.image_, nullptr))
     , image_view_(std::exchange(rhs.image_view_, nullptr))
 {
@@ -154,7 +250,6 @@ gpu_image& gpu_image::operator=(gpu_image&& rhs) noexcept
 {
     std::swap(allocator_, rhs.allocator_);
     std::swap(allocation_, rhs.allocation_);
-    std::swap(allocation_info_, rhs.allocation_info_);
     std::swap(image_, rhs.image_);
     std::swap(image_view_, rhs.image_view_);
     return *this;

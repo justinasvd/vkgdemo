@@ -33,6 +33,15 @@ alignas(std::uint32_t) inline constexpr unsigned char corona_frag_code[] = {
 alignas(std::uint32_t) inline constexpr unsigned char corona_vert_code[] = {
 #embed <corona.vert.spv>
 };
+alignas(std::uint32_t) inline constexpr unsigned char cull_early_comp_code[] = {
+#embed <cull_early.comp.spv>
+};
+alignas(std::uint32_t) inline constexpr unsigned char cull_late_comp_code[] = {
+#embed <cull_late.comp.spv>
+};
+alignas(std::uint32_t) inline constexpr unsigned char depth_pyramid_comp_code[] = {
+#embed <depth_pyramid.comp.spv>
+};
 alignas(std::uint32_t) inline constexpr unsigned char fog_light_frag_code[] = {
 #embed <fog_light.frag.spv>
 };
@@ -99,6 +108,18 @@ alignas(std::uint32_t) inline constexpr unsigned char tonemap_frag_code[] = {
 [[nodiscard]] inline std::span<const std::byte> corona_vert() noexcept
 {
     return std::as_bytes(std::span{corona_vert_code});
+}
+[[nodiscard]] inline std::span<const std::byte> cull_early_comp() noexcept
+{
+    return std::as_bytes(std::span{cull_early_comp_code});
+}
+[[nodiscard]] inline std::span<const std::byte> cull_late_comp() noexcept
+{
+    return std::as_bytes(std::span{cull_late_comp_code});
+}
+[[nodiscard]] inline std::span<const std::byte> depth_pyramid_comp() noexcept
+{
+    return std::as_bytes(std::span{depth_pyramid_comp_code});
 }
 [[nodiscard]] inline std::span<const std::byte> fog_light_frag() noexcept
 {
