@@ -21,6 +21,8 @@ export struct capsule {
     friend bool operator==(const capsule&, const capsule&) = default;
 };
 
+export class character;
+
 /// @brief What is solid in a level. Every model is a body of its own.
 export class physics_world
 {
@@ -45,6 +47,17 @@ public:
     /// @param from Where it has to be by now. At rest, a model is at pose{}.
     void move_model(std::uint32_t model, const pose& from, const pose& to,
                     std::chrono::duration<float> dt);
+
+    /// @brief Puts a model somewhere, and leaves it at rest there.
+    void place_model(std::uint32_t model, const pose& at);
+
+    /// @brief Whether a model would leave a character no room to get out of its way.
+    /// @param to Close to where the model is now
+    [[nodiscard]] bool would_crush(std::uint32_t model, const pose& to, const character& who) const;
+
+    /// @return How far it is to the first solid on the way from one point to another, or how far
+    /// these are apart if there is none
+    [[nodiscard]] float clear_distance(const glm::vec3& from, const glm::vec3& to) const;
 
 private:
     friend class character;
@@ -83,6 +96,8 @@ public:
     [[nodiscard]] bool is_on_ground() const;
 
 private:
+    friend class physics_world;
+
     struct impl;
     std::unique_ptr<impl> impl_;
 };

@@ -133,6 +133,8 @@ set(SOURCE_FILES
   gdemo/frame_rate.cppm
   gdemo/gdemo.cppm
   gdemo/level_shaders.cppm
+  gdemo/machinery.cppm
+  gdemo/mechanism.cppm
   gdemo/noise.cppm
   gdemo/physics.cppm
   gdemo/pose.cppm
@@ -148,6 +150,7 @@ set(SOURCE_FILES
   gdemo/scene/scene_view.cppm
   gdemo/scene/shadow_maps.cppm
   gdemo/stage_time.cppm
+  gdemo/trigger_volume.cppm
   gdemo/vk/api_c_str.cppm
   gdemo/vk/debug_ui.cppm
   gdemo/vk/device.cppm
@@ -165,6 +168,12 @@ set(SOURCE_FILES
   gdemo/vk/window.cppm
   gdemo/walk_controller.cppm
 )
+
+# These run at compile time
+option(ENABLE_TESTS "Build the tests along with the demo" ON)
+if(ENABLE_TESTS)
+  list(APPEND SOURCE_FILES tests/triggers.cppm)
+endif()
 
 # Compile the shaders. The sources pull the SPIR-V in with #embed.
 set(SHADER_FILES

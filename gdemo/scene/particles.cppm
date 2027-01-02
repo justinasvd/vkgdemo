@@ -4,8 +4,10 @@
 export module gdemo:particles;
 
 import :device;
+import :level;
 import :level_effects;
 import :level_shaders;
+import :mechanism;
 import :noise;
 import :render_graph;
 import :scene_view;
@@ -33,7 +35,7 @@ class particles
 {
 public:
     particles(const device& dev, render_graph& graph,
-              std::vector<level_effects::emitter> emitters);
+              std::vector<level_effects::emitter> emitters, std::vector<std::string> triggers);
 
     // Stages refer to it
     particles(particles&&) = delete;
@@ -47,6 +49,9 @@ public:
 
     void enable(bool flag) noexcept { is_enabled_ = flag; }
 
+    /// @brief Starts the bursts that wait for one of the signals.
+    void update(std::span<const signal> signals);
+
 private:
     shader particles_comp_;
     shader particle_sort_comp_;
@@ -57,6 +62,8 @@ private:
     node_handle<texture_resource> noise_;
 
     std::vector<level_effects::emitter> emitters_;
+    std::vector<std::string> triggers_; // One for each emitter
+    std::optional<motion_time> last_signal_; // That was looked at
     // The emitter of each particle, and padding, because only powers of two can be sorted
     std::vector<std::uint32_t> slot_emitters_;
     bool is_enabled_ = true;
@@ -65,7 +72,8 @@ private:
 static constexpr std::uint32_t noise_size = 256;
 
 particles::particles(const device& dev, render_graph& graph,
-                     std::vector<level_effects::emitter> emitters)
+                     std::vector<level_effects::emitter> emitters,
+                     std::vector<std::string> triggers)
     : particles_comp_(dev, vk::ShaderStageFlagBits::eCompute, "particles.comp",
                       shaders::particles_comp())
     , particle_sort_comp_(dev, vk::ShaderStageFlagBits::eCompute, "particle_sort.comp",
@@ -81,6 +89,7 @@ particles::particles(const device& dev, render_graph& graph,
     , noise_(graph.add<texture_resource>("noise", vk::Format::eR8G8Unorm,
                                          vk::Extent2D{noise_size, noise_size}))
     , emitters_(std::move(emitters))
+    , triggers_(std::move(triggers))
 {
     for (const auto [i, e] : std::views::enumerate(emitters_)) {
         slot_emitters_.append_range(
@@ -94,6 +103,30 @@ particles::particles(const device& dev, render_graph& graph,
     emitter_buffer_->schedule_upload(std::span<const level_effects::emitter>{emitters_});
     slot_buffer_->schedule_upload(std::span<const std::uint32_t>{slot_emitters_});
     noise_->schedule_upload(cloud_noise(noise_size));
+}
+
+void particles::update(std::span<const signal> signals)
+{
+    const auto seen = last_signal_;
+    bool has_changed = false;
+    for (const signal& s : signals) {
+        if (s.name.empty() || s.last <= seen) {
+            continue;
+        }
+        last_signal_ = std::max(last_signal_, s.last);
+        const auto time = static_cast<float>(s.last->count());
+        for (auto&& [e, trigger] : std::views::zip(emitters_, triggers_)) {
+            // Particles of the last burst would vanish if it started over too early
+            const bool is_done = time > e.burst_begin + e.burst_length + e.max_life;
+            if (trigger == s.name && is_done) {
+                e.burst_begin = time;
+                has_changed = true;
+            }
+        }
+    }
+    if (has_changed) {
+        emitter_buffer_->schedule_upload(std::span<const level_effects::emitter>{emitters_});
+    }
 }
 
 /// @brief Sorts the whole list with shaders/particle_sort.comp.

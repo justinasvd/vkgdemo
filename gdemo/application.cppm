@@ -17,6 +17,7 @@ import :level_effects;
 import :level_lights;
 import :level_mesh;
 import :level_scene;
+import :machinery;
 import :camera;
 import :fixed_timestep;
 import :fly_controller;
@@ -53,6 +54,9 @@ public:
     /// @brief Switches between flying and walking. Flying goes on if there is no room to walk.
     void toggle_walking();
 
+    /// @brief Pulls the lever, or whatever else the camera looks at from close by.
+    void use();
+
     [[nodiscard]] debug_ui& ui() noexcept { return ui_; }
 
     /// @brief Turns the camera by a mouse movement in pixels, to the right and down.
@@ -84,6 +88,7 @@ private:
         , level_(build_level(std::move(file)))
         , model_transforms_(level_.models.size(), glm::mat4{1.0f})
         , physics_(level_)
+        , machinery_(level_, physics_)
         , controller_(fly_controller{level_.start})
         , present_policy_(policy)
         , is_fullscreen_(mode == window::creation_mode::fullscreen)
@@ -105,7 +110,13 @@ private:
     /// @brief Moves the world on by one tick.
     void step(const move_input& input);
 
+    [[nodiscard]] pose viewpoint() const
+    {
+        return std::visit([](const auto& c) { return c.interpolated(1.0f); }, controller_);
+    }
+
     void show_frame_rate() const;
+    void show_hint() const;
     void show_settings();
 
     static constexpr std::chrono::milliseconds tick{8};
@@ -117,9 +128,10 @@ private:
     level level_;
     std::vector<glm::mat4> model_transforms_;
     physics_world physics_;
+    machinery machinery_; // Refers to level_ and physics_
     walk_settings walk_settings_;
     picture_settings picture_settings_;
-    std::variant<fly_controller, walk_controller> controller_; // Refers to the two above
+    std::variant<fly_controller, walk_controller> controller_; // Refers to physics_
     fixed_timestep timestep_{tick};
     clock::duration time_{0}; // In the world, which stands still during a pause
     clock::duration stepped_time_{0}; // The part of it that the simulation has gone through
@@ -156,14 +168,23 @@ void application::toggle_fullscreen()
 void application::toggle_walking()
 {
     had_no_room_ = false;
-    const pose viewpoint =
-        std::visit([](const auto& c) { return c.interpolated(1.0f); }, controller_);
+    const pose viewpoint = this->viewpoint();
     if (std::holds_alternative<walk_controller>(controller_)) {
         controller_ = fly_controller{viewpoint};
     } else if (auto walker = walk_controller::create(physics_, viewpoint, walk_settings_)) {
         controller_ = *std::move(walker);
     } else {
         had_no_room_ = true;
+    }
+}
+
+void application::use()
+{
+    if (is_paused_) {
+        return;
+    }
+    if (const auto control = machinery_.find_control(viewpoint())) {
+        machinery_.use(*control);
     }
 }
 
@@ -178,8 +199,11 @@ void application::step(const move_input& input)
 {
     const auto begin = std::exchange(stepped_time_, stepped_time_ + tick);
     for (const mover& m : level_.movers) {
-        physics_.move_model(m.model, m.at(begin), m.at(stepped_time_), tick);
+        physics_.move_model(m.model, m.looped(begin), m.looped(stepped_time_), tick);
     }
+    const auto* const walker = std::get_if<walk_controller>(&controller_);
+    machinery_.step(std::visit([](const auto& c) { return c.where(); }, controller_),
+                    walker != nullptr ? &walker->body() : nullptr, tick);
     std::visit([&](auto& c) { c.step(input, tick); }, controller_);
 }
 
@@ -200,17 +224,20 @@ void application::render_frame(const move_input& input)
     time_ += elapsed;
     const float t = timestep_.advance(elapsed, [&](auto) { step(input); });
     for (const mover& m : level_.movers) {
-        model_transforms_[m.model] = to_matrix(m.at(time_));
+        model_transforms_[m.model] = to_matrix(m.looped(time_));
     }
+    machinery_.place_models(t, model_transforms_);
     ui_.build([this] {
         show_frame_rate();
         show_settings();
+        show_hint();
     });
     const frame_view view{
         .eye = {.viewpoint =
                     std::visit([t](const auto& c) { return c.interpolated(t); }, controller_)},
         .time = time_,
         .model_transforms = model_transforms_,
+        .signals = machinery_.signals(),
         .picture = picture_settings_,
     };
     renderer_.draw([&](vk::Extent2D extent) { scene_.update(view, extent); });
@@ -270,6 +297,22 @@ void application::show_frame_rate() const
     }
     ImGui::End();
     ImGui::PopStyleColor();
+}
+
+void application::show_hint() const
+{
+    if (!machinery_.find_control(viewpoint())) {
+        return;
+    }
+    static constexpr ImGuiWindowFlags flags =
+        ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+        ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoInputs;
+    const ImVec2 size = ImGui::GetMainViewport()->Size;
+    ImGui::SetNextWindowPos({0.5f * size.x, 0.75f * size.y}, ImGuiCond_Always, {0.5f, 0.5f});
+    if (ImGui::Begin("Hint", nullptr, flags)) {
+        ImGui::TextUnformatted("R: use");
+    }
+    ImGui::End();
 }
 
 void application::show_settings()

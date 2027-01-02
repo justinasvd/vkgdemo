@@ -8,6 +8,7 @@ import :camera;
 import :coronas;
 import :device;
 import :fog_lights;
+import :level;
 import :level_effects;
 import :level_geometry;
 import :level_lights;
@@ -42,6 +43,8 @@ export struct frame_view {
 
     // One for each model of the level. The identity leaves a model where the level has it.
     std::span<const glm::mat4> model_transforms;
+
+    std::span<const signal> signals; // For the effects that wait for one
 
     picture_settings picture;
 };
@@ -103,7 +106,7 @@ level_scene::level_scene(const device& dev, render_graph& graph, level_mesh mesh
     , geometry_(dev, graph, std::move(mesh))
     , lighting_(dev, graph, geometry_, std::move(lights))
     , mirrors_(dev, graph, geometry_)
-    , particles_(dev, graph, std::move(effects.emitters))
+    , particles_(dev, graph, std::move(effects.emitters), std::move(effects.triggers))
     , fog_lights_(dev, graph, std::move(effects.fog_lights))
     , bolts_(dev, graph, std::move(effects.bolts))
     , coronas_(dev, graph, std::move(effects.coronas))
@@ -167,6 +170,7 @@ void level_scene::update(const frame_view& view, vk::Extent2D extent)
     lighting_.update(view.time, uniforms_.light_mode, view.picture.bolts,
                      std::span{views}.first(mirrors_.visible() ? 2 : 1));
     particles_.enable(view.picture.particles);
+    particles_.update(view.signals);
     fog_lights_.enable(view.picture.lights);
     bolts_.update(view.time, view.picture.bolts);
     coronas_.update(view.model_transforms, view.picture.coronas);

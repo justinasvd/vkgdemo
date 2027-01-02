@@ -52,6 +52,14 @@ export [[nodiscard]] std::optional<glm::vec3> vec3(const entity& ent, std::strin
         [](const auto& v) { return glm::vec3{v[0], v[1], v[2]}; });
 }
 
+/// @return How long a fountain of particles works once it has been triggered, in seconds, or
+/// nothing if it always does
+export [[nodiscard]] std::optional<float> burst_length(const entity& spout)
+{
+    const float length = numbers(spout, "TotalLife").value_or(std::array{0.0f})[0];
+    return length > 0.0f ? std::optional{length} : std::nullopt;
+}
+
 /// @brief Compares names the way Genesis3D does, which ignores the case of ASCII letters.
 export [[nodiscard]] constexpr bool same_name(std::string_view lhs, std::string_view rhs) noexcept
 {

@@ -140,6 +140,11 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
                 app->toggle_walking();
             }
             break;
+        case SDL_SCANCODE_R:
+            if (!app->ui().wants_keyboard()) {
+                app->use();
+            }
+            break;
         case SDL_SCANCODE_F12:
             app->toggle_fullscreen();
             break;

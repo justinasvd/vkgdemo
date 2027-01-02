@@ -8,13 +8,14 @@ import glm;
 import :fly_controller;
 import :physics;
 import :pose;
+import :trigger_volume;
 
 namespace gdemo
 {
 
 /// @brief How to walk, in units of the level and in seconds. There are 50 units in a meter.
 export struct walk_settings {
-    capsule size{.radius = 15.0f, .height = 90.0f};
+    capsule size{.radius = 15.0f, .height = 84.0f}; // Fits through all but the lowest doors
     float step_height = 20.0f;
     float gravity = 490.0f;
     float jump_speed = 200.0f; // Jumps 40 units high
@@ -62,6 +63,17 @@ public:
                   .pitch = pitch_,
                   .roll = std::lerp(previous_.roll, current_.roll, t)});
         return res;
+    }
+
+    [[nodiscard]] const character& body() const noexcept { return body_; }
+
+    [[nodiscard]] presence where() const
+    {
+        const auto [radius, height] = settings_->size;
+        const glm::vec3 feet = body_.position();
+        return {.bottom = feet + glm::vec3{0.0f, radius, 0.0f},
+                .top = feet + glm::vec3{0.0f, std::max(height - radius, radius), 0.0f},
+                .radius = radius};
     }
 
 private:

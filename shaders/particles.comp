@@ -35,6 +35,8 @@ struct emitter {
     uint look;
     uint first_slot;
     uint slot_count;
+    float burst_length;
+    float burst_begin;
 };
 
 layout(set = 0, binding = 1, std430) readonly buffer emitter_list
@@ -110,13 +112,21 @@ bool simulate(uint slot, out particle p, out float depth)
     // Particle number n is emitted after n intervals, and the slots take turns. Negative ones were
     // there before the level was.
     const int count = int(e.slot_count);
-    const int latest = int(floor(time / e.interval));
+    int latest = int(floor(time / e.interval));
+    if (e.burst_length > 0.0) {
+        latest = min(latest, int(floor((e.burst_begin + e.burst_length) / e.interval)));
+    }
     int back = (latest - int(slot - e.first_slot)) % count;
     back += back < 0 ? count : 0;
     const int n = latest - back;
     const float birth = float(n) * e.interval;
     const float age = time - birth;
     if (e.pause > 0.0 && fract(birth / (2.0 * e.pause)) >= 0.5) {
+        return false;
+    }
+
+    const float in_burst = birth - e.burst_begin;
+    if (e.burst_length > 0.0 && (in_burst < 0.0 || in_burst >= e.burst_length)) {
         return false;
     }
 

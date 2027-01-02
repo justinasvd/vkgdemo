@@ -8,6 +8,7 @@ module;
 #include <Jolt/Core/Factory.h>
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Body/BodyFilter.h>
 #include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayerInterfaceTable.h>
 #include <Jolt/Physics/Collision/BroadPhase/ObjectVsBroadPhaseLayerFilterTable.h>
@@ -210,14 +211,15 @@ struct physics_world::impl {
     }
 
     /// @param shape From make_shape(const capsule&)
-    [[nodiscard]] bool has_room(const JPH::Shape& shape, const glm::vec3& feet) const
+    [[nodiscard]] bool has_room(const JPH::Shape& shape, const glm::vec3& feet,
+                                const JPH::BodyFilter& filter = {}) const
     {
         const auto transform =
             JPH::RMat44::sTranslation(JPH::RVec3{to_jolt(feet)} + shape.GetCenterOfMass());
         JPH::AnyHitCollisionCollector<JPH::CollideShapeCollector> hit;
         system.GetNarrowPhaseQuery().CollideShape(&shape, JPH::Vec3::sOne(), transform,
                                                   JPH::CollideShapeSettings{},
-                                                  transform.GetTranslation(), hit);
+                                                  transform.GetTranslation(), hit, {}, {}, filter);
         return !hit.HadHit();
     }
 
@@ -279,6 +281,26 @@ void physics_world::move_model(std::uint32_t model, const pose& from, const pose
                                   to_jolt(from.orientation), JPH::EActivation::DontActivate);
     bodies.MoveKinematic(body, JPH::RVec3{to_jolt(to.position)}, to_jolt(to.orientation),
                          dt.count());
+}
+
+void physics_world::place_model(std::uint32_t model, const pose& at)
+{
+    const JPH::BodyID body = impl_->model_bodies.at(model);
+    if (body.IsInvalid()) {
+        return;
+    }
+    auto& bodies = impl_->system.GetBodyInterfaceNoLock();
+    bodies.SetPositionRotationAndVelocity(body, JPH::RVec3{to_jolt(at.position)},
+                                          to_jolt(at.orientation), JPH::Vec3::sZero(),
+                                          JPH::Vec3::sZero());
+}
+
+float physics_world::clear_distance(const glm::vec3& from, const glm::vec3& to) const
+{
+    JPH::RayCastResult hit; // Without a hit, the fraction is just above 1
+    std::ignore = impl_->system.GetNarrowPhaseQuery().CastRay(
+        JPH::RRayCast{JPH::RVec3{to_jolt(from)}, to_jolt(to - from)}, hit);
+    return std::min(hit.mFraction, 1.0f) * glm::distance(from, to);
 }
 
 struct character::impl {
@@ -363,6 +385,34 @@ struct character::impl {
     capsule size;
     glm::vec3 velocity{0.0f};
 };
+
+bool physics_world::would_crush(std::uint32_t model, const pose& to, const character& who) const
+{
+    const JPH::BodyID body = impl_->model_bodies.at(model);
+    if (body.IsInvalid()) {
+        return false;
+    }
+    const auto& bodies = impl_->system.GetBodyInterfaceNoLock();
+    JPH::TransformedShape door = bodies.GetTransformedShape(body);
+    door.SetWorldTransform(JPH::RVec3{to_jolt(to.position)}, to_jolt(to.orientation),
+                           JPH::Vec3::sOne());
+
+    const JPH::CharacterVirtual& walker = *who.impl_->body;
+    const JPH::RMat44 transform = walker.GetCenterOfMassTransform();
+    JPH::ClosestHitCollisionCollector<JPH::CollideShapeCollector> hit; // The deepest one
+    door.CollideShape(walker.GetShape(), JPH::Vec3::sOne(), transform, JPH::CollideShapeSettings{},
+                      transform.GetTranslation(), hit);
+    if (!hit.HadHit()) {
+        return false;
+    }
+
+    // It doesn't matter if the model can push the character away
+    const JPH::CollideShapeResult& res = hit.mHit;
+    const JPH::Vec3 push =
+        -res.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero()) * res.mPenetrationDepth;
+    return !impl_->has_room(*walker.GetShape(), who.position() + from_jolt(push),
+                            JPH::IgnoreSingleBodyFilter{body});
+}
 
 character::character(physics_world& world, const glm::vec3& feet, const capsule& shape)
     : impl_(std::make_unique<impl>(*world.impl_, feet, shape))

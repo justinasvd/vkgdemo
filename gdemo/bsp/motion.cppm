@@ -25,8 +25,23 @@ export struct motion {
     std::vector<key<glm::quat>> rotations;    // About the origin of the model
     std::vector<key<glm::vec3>> translations; // From where the model is at rest
 
-    /// @brief Samples the path as a loop, the last key of which is the first one again.
+    // Where the motion waits for a trigger before it goes on, in the order of time
+    std::vector<float> stops;
+
+    [[nodiscard]] float begin_time() const noexcept
+    {
+        return std::min(rotations.front().time, translations.front().time);
+    }
+    [[nodiscard]] float end_time() const noexcept
+    {
+        return std::max(rotations.back().time, translations.back().time);
+    }
+
+    /// @brief Samples the path once. Before and after it, the ends stay in place.
     [[nodiscard]] pose at(std::chrono::duration<double> time) const;
+
+    /// @brief Samples the path as a loop, the last key of which is the first one again.
+    [[nodiscard]] pose looped(std::chrono::duration<double> time) const;
 };
 
 /// @brief Goes through a text line by line.
@@ -107,6 +122,27 @@ template <typename T>
     return keys;
 }
 
+/// @brief Reads the events of a motion, each of which has a line with its time, and one that tells
+/// what happens. The others are sounds.
+/// @param count_line What follows "TimeKeys": the number of events
+[[nodiscard]] static std::vector<float> parse_stops(line_reader& in, std::string_view count_line)
+{
+    static constexpr float max_count = 1 << 16;
+    const auto count = parse_numbers<1>(count_line);
+    if (!count || (*count)[0] < 0.0f || (*count)[0] > max_count) {
+        throw std::runtime_error{"Malformed number of events in a motion"};
+    }
+    std::vector<float> stops;
+    for (auto i = static_cast<std::size_t>((*count)[0]); i != 0; --i) {
+        const float time = in.numbers<1>()[0];
+        if (in.next().value_or("").starts_with("SUBM")) { // The next part is a motion of its own
+            stops.push_back(time);
+        }
+    }
+    std::ranges::sort(stops);
+    return stops;
+}
+
 /// @brief Parses the chunk with the motions, which is a text.
 /// @exception std::runtime_error It is malformed
 [[nodiscard]] std::vector<motion> parse_motions(std::string_view text)
@@ -136,7 +172,9 @@ template <typename T>
             } else {
                 motions.back().translations = parse_keys<glm::vec3>(in, *keys);
             }
-        } // The rest is names, and events such as sounds
+        } else if (const auto events = after(*line, "TimeKeys "); events && !motions.empty()) {
+            motions.back().stops = parse_stops(in, *events);
+        } // The rest is names
     }
 
     for (motion& m : motions) {
@@ -155,7 +193,18 @@ template <typename T>
     return motions;
 }
 
-/// @brief Four successive keys of a loop, and the times in between.
+/// @brief Whether a path ends where it begins, so that it can go on smoothly.
+[[nodiscard]] static bool is_loop(std::span<const motion::key<glm::vec3>> keys) noexcept
+{
+    return glm::distance(keys.front().value, keys.back().value) < 0.01f;
+}
+[[nodiscard]] static bool is_loop(std::span<const motion::key<glm::quat>> keys) noexcept
+{
+    return keys.front().value == keys.back().value; // See parse_motions()
+}
+
+/// @brief Four successive keys, and the times in between. The ends of a path that isn't a loop are
+/// there twice, so that it starts and stops gently.
 template <typename T>
 struct spline_segment {
     std::array<T, 4> values;
@@ -168,18 +217,28 @@ template <typename T>
 [[nodiscard]] static spline_segment<T> find_segment(std::span<const motion::key<T>> keys,
                                                     float time)
 {
-    // The first and the last key are the same one
     const std::size_t steps = keys.size() - 1;
     const auto step = [&](std::size_t i) { return keys[i + 1].time - keys[i].time; };
 
     const auto inner = keys.subspan(1, steps - 1);
     const auto i = static_cast<std::size_t>(
         std::ranges::upper_bound(inner, time, {}, &motion::key<T>::time) - inner.begin());
-    const std::size_t before = (i + steps - 1) % steps;
-    const std::size_t after = (i + 1) % steps;
-    return {.values = {keys[before].value, keys[i].value, keys[i + 1].value, keys[after + 1].value},
-            .steps = {step(before), step(i), step(after)},
-            .t = std::clamp((time - keys[i].time) / step(i), 0.0f, 1.0f)};
+    spline_segment<T> res{
+        .values = {keys[i].value, keys[i].value, keys[i + 1].value, keys[i + 1].value},
+        .steps = {step(i), step(i), step(i)},
+        .t = std::clamp((time - keys[i].time) / step(i), 0.0f, 1.0f)};
+    const bool loops = is_loop(keys); // Then the first and the last key are the same one
+    if (loops || i != 0) {
+        const std::size_t before = (i + steps - 1) % steps;
+        res.values[0] = keys[before].value;
+        res.steps[0] = step(before);
+    }
+    if (loops || i + 1 != steps) {
+        const std::size_t after = (i + 1) % steps;
+        res.values[3] = keys[after + 1].value;
+        res.steps[2] = step(after);
+    }
+    return res;
 }
 
 /// @brief A cubic Hermite spline. The tangents are parallel to the chord between the neighbors.
@@ -228,12 +287,17 @@ template <typename T>
 
 pose motion::at(std::chrono::duration<double> time) const
 {
-    const double begin = std::min(rotations.front().time, translations.front().time);
-    const double end = std::max(rotations.back().time, translations.back().time);
-    const auto t =
-        static_cast<float>(end > begin ? begin + std::fmod(time.count(), end - begin) : begin);
+    const auto t = static_cast<float>(time.count());
     return {.position = sample(std::span{translations}, t),
             .orientation = sample(std::span{rotations}, t)};
+}
+
+pose motion::looped(std::chrono::duration<double> time) const
+{
+    const double begin = begin_time();
+    const double length = end_time() - begin;
+    return at(std::chrono::duration<double>{
+        length > 0.0 ? begin + std::fmod(time.count(), length) : begin});
 }
 
 } // namespace gdemo::bsp

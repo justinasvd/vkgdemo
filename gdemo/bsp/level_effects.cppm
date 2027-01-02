@@ -64,9 +64,12 @@ export struct level_effects {
         // Every particle that is alive has a slot
         std::uint32_t first_slot = 0;
         std::uint32_t slot_count = 0;
-        std::uint32_t padding = 0;
+        float burst_length = 0.0f; // If not zero, it only works for so long after burst_begin
+        float burst_begin = -1e5f; // The time in the level
+        std::array<float, 3> padding{};
     };
-    static_assert(sizeof(emitter) == 128 && offsetof(emitter, slant) == 96);
+    static_assert(sizeof(emitter) == 144 && offsetof(emitter, slant) == 96 &&
+                  offsetof(emitter, burst_begin) == 128);
 
     /// @brief A ball of glowing fog. Mirrors shaders/fog_light.glsl, in std430.
     struct fog_light {
@@ -100,6 +103,7 @@ export struct level_effects {
 
     std::vector<corona> coronas;
     std::vector<emitter> emitters;
+    std::vector<std::string> triggers; // Of each emitter; empty if it always works
     std::vector<fog_light> fog_lights;
     std::vector<bolt> bolts; // Laser beams come last
 };
@@ -196,7 +200,12 @@ using emitter = level_effects::emitter;
 /// @brief Reads a fountain of particles that fly off in one direction.
 [[nodiscard]] static emitter parse_spout(const bsp::entity& ent)
 {
-    const auto look = guess_look(bsp::value(ent, "BmpName"));
+    const auto min_color = parse_color(ent, "ColorMin").value_or(glm::vec3{1.0f});
+    const auto max_color = parse_color(ent, "ColorMax").value_or(glm::vec3{1.0f});
+    auto look = guess_look(bsp::value(ent, "BmpName"));
+    if (look == particle_look::glow && std::max({max_color.x, max_color.y, max_color.z}) < 0.01f) {
+        look = particle_look::smoke; // The ink of a squid, which is black
+    }
     const float size = half_width(look);
 
     // In degrees. Without any, the particles fly in the direction of -X.
@@ -213,9 +222,9 @@ using emitter = level_effects::emitter;
         .source_spread = parse_size(ent, "SourceVariance"),
         .acceleration = bsp::vec3(ent, "Gravity").value_or(glm::vec3{}),
         .target_spread = parse_size(ent, "DestVariance"),
-        .min_color = parse_color(ent, "ColorMin").value_or(glm::vec3{1.0f}),
+        .min_color = min_color,
         .min_size = size * parse_size(ent, "MinScale"),
-        .max_color = parse_color(ent, "ColorMax").value_or(glm::vec3{1.0f}),
+        .max_color = max_color,
         .max_size = size * parse_size(ent, "MaxScale"),
         .min_speed = parse_size(ent, "MinSpeed"),
         .max_speed = parse_size(ent, "MaxSpeed"),
@@ -286,17 +295,15 @@ using emitter = level_effects::emitter;
     return sum;
 }
 
-/// @brief Adds all the sources of particles that work on their own.
+/// @brief Adds all the sources of particles.
 static void add_emitters(const bsp::file& file, level_effects& effects)
 {
     for (const bsp::entity& ent : file.entities) {
         const std::string_view type = bsp::value(ent, "classname");
         std::optional<emitter> e;
         if (type == "EM_Spout") {
-            // The others are short bursts, which something has to trigger
-            if (parse_size(ent, "TotalLife") == 0.0f) {
-                e = parse_spout(ent);
-            }
+            e = parse_spout(ent);
+            e->burst_length = bsp::burst_length(ent).value_or(0.0f);
         } else if (type == "EM_FloatingParticles") {
             e = parse_floating(ent);
         }
@@ -306,14 +313,19 @@ static void add_emitters(const bsp::file& file, level_effects& effects)
         }
         e->position = *position;
         effects.emitters.push_back(*e);
+        effects.triggers.emplace_back(
+            e->burst_length > 0.0f ? bsp::value(ent, "TriggerName") : std::string_view{});
     }
 
     std::uint32_t slots = 0;
     for (emitter& e : effects.emitters) {
         static constexpr float max_slots = 4096.0f; // Something must be wrong if it takes more
-        e.interval = std::max({e.interval, 0.001f, e.max_life / max_slots});
+        // How much time there is between the oldest particle and the youngest one
+        const bool is_burst = e.burst_length > 0.0f;
+        const float span = is_burst ? std::min(e.burst_length, e.max_life) : e.max_life;
+        e.interval = std::max({e.interval, 0.001f, span / max_slots});
         e.first_slot = slots;
-        e.slot_count = static_cast<std::uint32_t>(std::ceil(e.max_life / e.interval)) + 1;
+        e.slot_count = static_cast<std::uint32_t>(std::ceil(span / e.interval)) + 1;
         slots += e.slot_count;
 
         if (e.look == particle_look::smoke) {

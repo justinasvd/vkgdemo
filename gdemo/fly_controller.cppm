@@ -6,6 +6,7 @@ export module gdemo:fly_controller;
 import std;
 import glm;
 import :pose;
+import :trigger_volume;
 
 namespace gdemo
 {
@@ -58,6 +59,11 @@ public:
     [[nodiscard]] pose interpolated(float t) const noexcept
     {
         return interpolate(previous_, current_, t);
+    }
+
+    [[nodiscard]] presence where() const noexcept
+    {
+        return {.bottom = current_.position, .top = current_.position};
     }
 
 private:
