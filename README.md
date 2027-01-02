@@ -73,7 +73,8 @@ The cursor is hidden meanwhile, so the edges of the screen don't get in the way.
 upright.
 
 Doors open for whoever comes close, flying or on foot. `R` uses a switch or a lever that is right in
-front of the camera, and a hint shows up when there is one.
+front of the camera, and a hint shows up when there is one. Some doors are too low to walk through:
+left `Ctrl` crouches, and standing up waits until there is room for it.
 
 `F1` toggles the settings for walking and for the picture, and the frame rate with the GPU time of each
 render stage. `F12` toggles full screen, and `Escape` quits.

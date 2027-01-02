@@ -76,8 +76,10 @@ public:
     character(character&&) noexcept;
     character& operator=(character&&) noexcept;
 
-    /// @brief Changes the size, unless there is no room for it.
+    /// @brief Changes the size, unless there is no room for it. The feet stay where they are.
     void resize(const capsule& shape);
+
+    [[nodiscard]] const capsule& size() const noexcept;
 
     /// @param velocity In units per second. It needs no downward part to stay on the ground.
     /// @param step_height Of the highest step that can be walked up or down

@@ -341,8 +341,10 @@ void application::show_settings()
         slider("Step height", s.step_height, 0.0f, 64.0f);
         slider("Capsule radius", s.size.radius, 4.0f, 64.0f);
         slider("Capsule height", s.size.height, 16.0f, 256.0f);
+        slider("Crouched height", s.crouched_height, 16.0f, 256.0f);
         slider("Walking speed", s.walk_speed, 0.0f, 1000.0f);
         slider("Running speed", s.run_speed, 0.0f, 2000.0f);
+        slider("Crouching speed", s.crouch_speed, 0.0f, 1000.0f);
         if (ImGui::Button("Reset")) {
             s = {};
         }

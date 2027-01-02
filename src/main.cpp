@@ -82,6 +82,8 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
         .up = axis(SDL_SCANCODE_SPACE, SDL_SCANCODE_LCTRL),
         .roll = axis(SDL_SCANCODE_E, SDL_SCANCODE_Q),
         .fast = keys[SDL_SCANCODE_LSHIFT],
+        .jump = keys[SDL_SCANCODE_SPACE],
+        .crouch = keys[SDL_SCANCODE_LCTRL],
     };
 }
 

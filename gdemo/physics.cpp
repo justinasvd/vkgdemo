@@ -41,9 +41,8 @@ import glm;
 namespace gdemo
 {
 
-// Jolt is tuned for meters. Doors are about 100 units high, and stairs are made of steps of 8 to 18
-// units, so this makes them fit for humans.
-static constexpr float units_per_meter = 50.0f;
+// Jolt is tuned for meters, and the units of the level are centimeters
+static constexpr float units_per_meter = 100.0f;
 
 [[nodiscard]] static JPH::Vec3 to_jolt(const glm::vec3& v) noexcept
 {
@@ -249,8 +248,9 @@ std::optional<glm::vec3> physics_world::find_room(const glm::vec3& center, float
     // Mostly the floor is in the way, and sometimes a wall
     std::vector<glm::vec3> offsets;
     const float step = shape.radius / 2.0f;
+    const int highest = static_cast<int>(std::ceil(eye_height / step)) + 1; // From the floor
     for (const auto [x, y, z] : std::views::cartesian_product(
-             std::views::iota(-3, 4), std::views::iota(-4, 13), std::views::iota(-3, 4))) {
+             std::views::iota(-3, 4), std::views::iota(-4, highest + 1), std::views::iota(-3, 4))) {
         offsets.emplace_back(glm::vec3{x, y, z} * step);
     }
     std::ranges::stable_sort(offsets, {}, [](const glm::vec3& v) { return glm::dot(v, v); });
@@ -433,6 +433,11 @@ void character::resize(const capsule& shape)
                             max_penetration)) {
         impl_->size = shape;
     }
+}
+
+const capsule& character::size() const noexcept
+{
+    return impl_->size;
 }
 
 void character::move(const glm::vec3& velocity, float step_height, std::chrono::duration<float> dt)

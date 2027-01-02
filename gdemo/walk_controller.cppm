@@ -13,17 +13,28 @@ import :trigger_volume;
 namespace gdemo
 {
 
-/// @brief How to walk, in units of the level and in seconds. There are 50 units in a meter.
+/// @brief How to walk, in units of the level, which are centimeters, and in seconds.
 export struct walk_settings {
-    capsule size{.radius = 15.0f, .height = 84.0f}; // Fits through all but the lowest doors
+    capsule size{.radius = 15.0f, .height = 175.0f};
+    float crouched_height = 70.0f; // Fits through the lowest doors
     float step_height = 20.0f;
-    float gravity = 490.0f;
-    float jump_speed = 200.0f; // Jumps 40 units high
+    float gravity = 980.0f;
+    float jump_speed = 490.0f; // Jumps 122.5 units high
     float walk_speed = 200.0f;
     float run_speed = 400.0f;
+    float crouch_speed = 100.0f;
 
-    [[nodiscard]] constexpr float eye_height() const noexcept { return size.height * 0.92f; }
+    [[nodiscard]] constexpr capsule crouched() const noexcept
+    {
+        return {.radius = size.radius, .height = std::min(crouched_height, size.height)};
+    }
 };
+
+/// @brief How high the eyes are above the feet.
+[[nodiscard]] constexpr float eye_height(const capsule& body) noexcept
+{
+    return body.height * 0.92f;
+}
 
 /// @brief Walks around upright. Looking up and down has no effect on where it goes.
 /// @details Like fly_controller, it moves in fixed steps and shows what is in between.
@@ -33,16 +44,17 @@ public:
     /// @param start Where the eyes are. What they look at stays in the middle of the view, which
     /// then turns upright.
     /// @param settings Can change at any time
-    /// @return Nothing if there is no room to stand there
+    /// @return Nothing if there is no room there, not even to crouch
     [[nodiscard]] static std::optional<walk_controller> create(physics_world& world,
                                                                const pose& start,
                                                                const walk_settings& settings)
     {
-        const auto feet = world.find_room(start.position, settings.eye_height(), settings.size);
-        if (!feet) {
-            return std::nullopt;
+        for (const capsule& size : {settings.size, settings.crouched()}) {
+            if (const auto feet = world.find_room(start.position, eye_height(size), size)) {
+                return walk_controller{character{world, *feet, size}, start, settings};
+            }
         }
-        return walk_controller{character{world, *feet, settings.size}, start, settings};
+        return std::nullopt;
     }
 
     /// @brief Turns right away, and not with the next step, so that looking around doesn't lag.
@@ -68,7 +80,7 @@ public:
 
     [[nodiscard]] presence where() const
     {
-        const auto [radius, height] = settings_->size;
+        const auto [radius, height] = body_.size();
         const glm::vec3 feet = body_.position();
         return {.bottom = feet + glm::vec3{0.0f, radius, 0.0f},
                 .top = feet + glm::vec3{0.0f, std::max(height - radius, radius), 0.0f},
@@ -108,7 +120,7 @@ private:
     /// @brief Where the eyes are once they have caught up with the body.
     [[nodiscard]] glm::vec3 standing_eye() const
     {
-        return body_.position() + glm::vec3{0.0f, settings_->eye_height(), 0.0f};
+        return body_.position() + glm::vec3{0.0f, eye_height(body_.size()), 0.0f};
     }
 
     /// @brief What is left of something that dies away.
@@ -123,7 +135,7 @@ private:
     float yaw_ = 0.0f;
     float pitch_ = 0.0f;
     float jump_time_left_ = 0.0f; // To land, for a jump that was asked for
-    glm::vec3 eye_offset_;        // Smooths out steps
+    glm::vec3 eye_offset_;        // Smooths out steps and crouching
     state previous_;
     state current_;
     bool is_jump_used_ = true; // Each jump takes a new key press, which can come before the landing
@@ -132,17 +144,27 @@ private:
 void walk_controller::step(const move_input& in, std::chrono::duration<float> dt)
 {
     const walk_settings& s = *settings_;
-    body_.resize(s.size);
+
+    // Stands up as soon as there is room for it
+    const glm::vec3 before = standing_eye();
+    const capsule crouched = s.crouched();
+    body_.resize(in.crouch ? crouched : s.size);
+    if (body_.size() != s.size) {
+        body_.resize(crouched); // In case that the settings have changed
+    }
+    const bool is_crouched = body_.size() != s.size;
 
     glm::vec3 wanted =
         glm::angleAxis(yaw_, glm::vec3{0.0f, 1.0f, 0.0f}) * glm::vec3{in.right, 0.0f, -in.forward};
     const bool is_idle = wanted == glm::vec3{0.0f};
     if (!is_idle) {
-        wanted = glm::normalize(wanted) * (in.fast ? s.run_speed : s.walk_speed);
+        wanted = glm::normalize(wanted) * (is_crouched ? s.crouch_speed
+                                           : in.fast   ? s.run_speed
+                                                       : s.walk_speed);
     }
 
     const bool on_ground = body_.is_on_ground() && fall_speed_ >= 0.0f;
-    if (in.up <= 0.0f) {
+    if (!in.jump) {
         is_jump_used_ = false;
         jump_time_left_ -= dt.count();
     } else if (!is_jump_used_) {
@@ -175,7 +197,6 @@ void walk_controller::step(const move_input& in, std::chrono::duration<float> dt
     const glm::vec3 ground = on_ground ? body_.ground_velocity() : glm::vec3{0.0f};
     velocity += ground;
 
-    const glm::vec3 before = standing_eye();
     velocity.y = ground.y - fall_speed_;
     body_.move(velocity, s.step_height, dt);
 
@@ -186,7 +207,7 @@ void walk_controller::step(const move_input& in, std::chrono::duration<float> dt
                                          : std::min(fall_speed_, std::max(moved, 0.0f));
     }
 
-    // Whatever isn't part of a jump or a fall is a step
+    // Whatever isn't part of a jump or a fall is a step, or comes from crouching
     const float rise = standing_eye().y - before.y;
     const float expected = (on_ground && !jump ? ground.y : velocity.y) * dt.count();
     eye_offset_.y -= rise - std::clamp(rise, std::min(expected, 0.0f), std::max(expected, 0.0f));

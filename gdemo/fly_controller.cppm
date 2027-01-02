@@ -18,6 +18,8 @@ export struct move_input {
     float up = 0.0f;
     float roll = 0.0f; // To the right
     bool fast = false;
+    bool jump = false; // These two are for walking
+    bool crouch = false;
 };
 
 /// @brief Flies around with six degrees of freedom, through walls.
