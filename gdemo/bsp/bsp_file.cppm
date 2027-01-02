@@ -573,21 +573,33 @@ export [[nodiscard]] std::uint32_t find_model(const file& f, const entity& ent)
     return 0;
 }
 
+/// @exception std::runtime_error With the path and the reason
+[[nodiscard]] static std::vector<std::byte> read_file(const std::filesystem::path& path)
+{
+    std::ifstream in{path, std::ios_base::binary | std::ios_base::ate};
+    if (!in) {
+        throw std::runtime_error{std::format("{}: Could not open the file", path.string())};
+    }
+    // The size comes from the open file, because the path may lead to another one by now
+    const std::streamoff size = in.tellg();
+    std::error_code ec;
+    if (size < 0 || !std::filesystem::is_regular_file(path, ec)) {
+        throw std::runtime_error{std::format("{}: Not a regular file", path.string())};
+    }
+    std::vector<std::byte> data(static_cast<std::size_t>(size));
+    in.seekg(0);
+    if (!in.read(reinterpret_cast<char*>(data.data()), size)) {
+        throw std::runtime_error{std::format("{}: Could not read the file", path.string())};
+    }
+    return data;
+}
+
 /// @exception std::runtime_error The file can't be read, or isn't a well-formed level
 export [[nodiscard]] file load(const std::filesystem::path& path)
 {
     spdlog::trace("Loading {}", path.string());
+    const auto data = read_file(path);
     try {
-        std::ifstream in{path, std::ios_base::binary | std::ios_base::ate};
-        const std::streamoff size = in ? std::streamoff{in.tellg()} : -1;
-        if (size < 0 || !std::filesystem::is_regular_file(path)) {
-            throw std::runtime_error{"Could not open the file"};
-        }
-        std::vector<std::byte> data(static_cast<std::size_t>(size));
-        in.seekg(0);
-        if (!in.read(reinterpret_cast<char*>(data.data()), size)) {
-            throw std::runtime_error{"Could not read the file"};
-        }
         return parse(data);
     } catch (const std::runtime_error& e) {
         throw std::runtime_error{std::format("{}: {}", path.string(), e.what())};

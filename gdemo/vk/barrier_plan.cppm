@@ -19,15 +19,15 @@ struct access_state {
     vk::ImageLayout layout = vk::ImageLayout::eUndefined; // Not applicable to buffers
 };
 
+inline constexpr vk::AccessFlags2 write_mask =
+    vk::AccessFlagBits2::eShaderWrite | vk::AccessFlagBits2::eColorAttachmentWrite |
+    vk::AccessFlagBits2::eDepthStencilAttachmentWrite | vk::AccessFlagBits2::eTransferWrite;
+
 /// @brief Moves `cur` on to `next`.
 /// @return The source scope of the barrier this requires, or nothing if no barrier is needed.
 [[nodiscard]] constexpr std::optional<access_state> advance(access_state& cur,
                                                             const access_state& next) noexcept
 {
-    constexpr vk::AccessFlags2 write_mask =
-        vk::AccessFlagBits2::eShaderWrite | vk::AccessFlagBits2::eColorAttachmentWrite |
-        vk::AccessFlagBits2::eDepthStencilAttachmentWrite | vk::AccessFlagBits2::eTransferWrite;
-
     if (cur.layout != next.layout || ((cur.access | next.access) & write_mask)) {
         access_state src = std::exchange(cur, next);
         src.access &= write_mask;
@@ -56,6 +56,9 @@ struct barrier {
     resource_ref resource;
     access_state before;
     access_state after;
+    // What was written through other resources in the same memory, in the stages of `before`. It
+    // takes a global barrier, because the one of an image only covers the image itself.
+    vk::AccessFlags2 neighbor_writes{};
 };
 
 /// @brief Moves a resource on to its next use.
@@ -72,16 +75,17 @@ template <std::invocable<const resource_ref&> StateOf,
     if (use.discards) {
         state.layout = vk::ImageLayout::eUndefined;
     }
+    vk::AccessFlags2 neighbor_writes;
     if (state.layout == vk::ImageLayout::eUndefined) {
         // It starts over, so whoever had the memory before has to be done with it
         for (const resource_ref& neighbor : neighbors_of(use.resource)) {
             const access_state& other = state_of(neighbor);
             state.stages |= other.stages;
-            state.access |= other.access;
+            neighbor_writes |= other.access & write_mask;
         }
     }
     return advance(state, use.state).transform([&](const access_state& before) {
-        return barrier{use.resource, before, use.state};
+        return barrier{use.resource, before, use.state, neighbor_writes};
     });
 }
 

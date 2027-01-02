@@ -264,7 +264,7 @@ void render_graph::check_uploads(const render_stage& stage) const
 void render_graph::record_barriers(std::span<const barrier> barriers, std::uint32_t image_index,
                                    const vk::raii::CommandBuffer& cmd_buf) const
 {
-    vk::MemoryBarrier2 memory; // Of all the buffers
+    vk::MemoryBarrier2 memory; // Of all the buffers, and of images that share memory
     std::vector<vk::ImageMemoryBarrier2> images;
     images.reserve(barriers.size());
     const auto add_image = [&](const barrier& b, vk::Image image, vk::Format format) {
@@ -282,8 +282,17 @@ void render_graph::record_barriers(std::span<const barrier> barriers, std::uint3
                                       vk::RemainingArrayLayers},
         });
     };
+    const auto add_memory = [&memory](const barrier& b, vk::AccessFlags2 written) {
+        memory.srcStageMask |= b.before.stages;
+        memory.srcAccessMask |= written;
+        memory.dstStageMask |= b.after.stages;
+        memory.dstAccessMask |= b.after.access;
+    };
     for (const barrier& b : barriers) {
         const std::uint32_t i = b.resource.index;
+        if (b.neighbor_writes) {
+            add_memory(b, b.neighbor_writes);
+        }
         switch (b.resource.kind) {
         case resource_kind::image:
             add_image(b, runtime<image_resource>()[i].image(image_index),
@@ -294,10 +303,7 @@ void render_graph::record_barriers(std::span<const barrier> barriers, std::uint3
                       nodes<texture_resource>()[i].format());
             break;
         case resource_kind::buffer:
-            memory.srcStageMask |= b.before.stages;
-            memory.srcAccessMask |= b.before.access;
-            memory.dstStageMask |= b.after.stages;
-            memory.dstAccessMask |= b.after.access;
+            add_memory(b, b.before.access);
             break;
         }
     }

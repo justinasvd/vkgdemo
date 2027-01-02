@@ -53,7 +53,7 @@ public:
 
     [[nodiscard]] VmaAllocator allocator() const { return allocator_.get(); }
 
-    // Everything that the GPU supports, not only what was required.
+    // What was required, and optional features as far as the GPU supports them.
     [[nodiscard]] const vk::PhysicalDeviceFeatures& enabled_device_features() const noexcept
     {
         return enabled_features_;
@@ -155,7 +155,8 @@ inline constexpr std::uint32_t queue_family_npos = std::numeric_limits<std::uint
 }
 
 /// Takes the one with the given index or else the highest rated GPU among the suitable ones.
-/// @param[in,out] enabled_features In: what is required. Out: all that the GPU supports.
+/// @param[in,out] enabled_features In: what is required. Out: also the optional ones that it
+/// supports.
 [[nodiscard]] static vk::raii::PhysicalDevice select_physical_device(
     const instance& inst, const window_surface& surface,
     std::span<const char* const> required_extensions, std::optional<unsigned int> gpu_index,
@@ -216,7 +217,9 @@ inline constexpr std::uint32_t queue_family_npos = std::numeric_limits<std::uint
     }
 
     spdlog::debug("Selected graphics card: {}", std::string_view{pit->getProperties().deviceName});
-    enabled_features = pit->getFeatures();
+    // Not everything that is supported, because some features have a cost even if nothing uses
+    // them, such as robustBufferAccess
+    enabled_features.samplerAnisotropy = pit->getFeatures().samplerAnisotropy;
     return *pit;
 }
 

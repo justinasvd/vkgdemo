@@ -132,13 +132,16 @@ static_assert([] {
     const auto wait_for = [](const access_state& last_use, bool images_share_memory) {
         test_resources res{.shadow_state = last_use, .images_share_memory = images_share_memory};
         std::array<std::vector<resource_use>, 1> uses{{{{picture, drawn, true}}}};
-        return res.plan(uses, std::array{1u}).before(0)[0].before;
+        return res.plan(uses, std::array{1u}).before(0)[0];
     };
-    return is_same(wait_for(sampled_by_compute, true),
-                   {stage_bit::eComputeShader, {}, layout::eUndefined}) &&
-           is_same(wait_for(drawn, true),
-                   {drawn.stages, access_bit::eColorAttachmentWrite, layout::eUndefined}) &&
-           is_same(wait_for(drawn, false), {});
+    const barrier after_reading = wait_for(sampled_by_compute, true);
+    const barrier after_writing = wait_for(drawn, true);
+    const barrier alone = wait_for(drawn, false);
+    return is_same(after_reading.before, {stage_bit::eComputeShader, {}, layout::eUndefined}) &&
+           !after_reading.neighbor_writes &&
+           is_same(after_writing.before, {drawn.stages, {}, layout::eUndefined}) &&
+           after_writing.neighbor_writes == access_bit::eColorAttachmentWrite &&
+           is_same(alone.before, {}) && !alone.neighbor_writes;
 }());
 
 // A stage that is left out changes nothing, and the one after it waits for the one before

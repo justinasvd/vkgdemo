@@ -7,66 +7,64 @@
 #include <spdlog/spdlog.h>
 
 #define SDL_MAIN_USE_CALLBACKS
+#include <SDL3/SDL_hints.h>
 #include <SDL3/SDL_main.h>
 
 import std;
 import gdemo;
 
 SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
-{
+try {
     namespace po = boost::program_options;
 
-    try {
-        // From the environment variable SPDLOG_LEVEL
-        spdlog::cfg::load_env_levels();
+    // From the environment variable SPDLOG_LEVEL
+    spdlog::cfg::load_env_levels();
 
-        std::filesystem::path level;
-        unsigned int width;
-        unsigned int height;
-        std::optional<unsigned int> gpu_index;
+    std::filesystem::path level;
+    unsigned int width;
+    unsigned int height;
+    std::optional<unsigned int> gpu_index;
 
-        // clang-format off
-        po::options_description desc{"vkgdemo options"};
-        desc.add_options()
-            ("help,?", "Produce this help message")
-            ("level,l", po::value<std::filesystem::path>(&level), "Path to a Genesis3D file")
-            ("width,w", po::value<unsigned int>(&width)->default_value(1280), "Set rendering window width")
-            ("height,h", po::value<unsigned int>(&height)->default_value(720), "Set rendering window height")
-            ("gpu,g", po::value<unsigned int>(), "GPU index, among the suitable ones")
-            ("full-screen,f", "Full screen mode")
-            ("no-vsync", "Disable V-sync");
-        // clang-format on
+    // clang-format off
+    po::options_description desc{"vkgdemo options"};
+    desc.add_options()
+        ("help,?", "Produce this help message")
+        ("level,l", po::value<std::filesystem::path>(&level), "Path to a Genesis3D file")
+        ("width,w", po::value<unsigned int>(&width)->default_value(1280), "Set rendering window width")
+        ("height,h", po::value<unsigned int>(&height)->default_value(720), "Set rendering window height")
+        ("gpu,g", po::value<unsigned int>(), "GPU index, among the suitable ones")
+        ("full-screen,f", "Full screen mode")
+        ("no-vsync", "Disable V-sync");
+    // clang-format on
 
-        po::variables_map vm;
-        po::store(po::parse_command_line(argc, argv, desc), vm);
-        po::notify(vm);
+    po::variables_map vm;
+    po::store(po::parse_command_line(argc, argv, desc), vm);
+    po::notify(vm);
 
-        if (vm.contains("help") || !vm.contains("level")) {
-            std::cout << desc << '\n';
-            return SDL_APP_SUCCESS;
-        }
-
-        if (vm.contains("gpu"))
-            gpu_index = vm["gpu"].as<unsigned int>();
-
-        using creation_mode = gdemo::window::creation_mode;
-        const auto win_mode =
-            vm.contains("full-screen") ? creation_mode::fullscreen : creation_mode::windowed;
-        const auto policy = vm.contains("no-vsync") ? gdemo::present_policy::immediate
-                                                    : gdemo::present_policy::vsync;
-
-        auto app = std::make_unique<gdemo::application>("vkgdemo", level, width, height, win_mode,
-                                                        policy, gpu_index);
-
-        spdlog::trace("Running application");
-        app->show();
-
-        *appstate = app.release();
-        return SDL_APP_CONTINUE;
-    } catch (const std::exception& e) {
-        spdlog::error(e.what());
+    if (vm.contains("help") || !vm.contains("level")) {
+        std::cout << desc << '\n';
+        return SDL_APP_SUCCESS;
     }
 
+    if (vm.contains("gpu"))
+        gpu_index = vm["gpu"].as<unsigned int>();
+
+    using creation_mode = gdemo::window::creation_mode;
+    const auto win_mode =
+        vm.contains("full-screen") ? creation_mode::fullscreen : creation_mode::windowed;
+    const auto policy =
+        vm.contains("no-vsync") ? gdemo::present_policy::immediate : gdemo::present_policy::vsync;
+
+    auto app = std::make_unique<gdemo::application>("vkgdemo", level, width, height, win_mode,
+                                                    policy, gpu_index);
+
+    spdlog::trace("Running application");
+    app->show();
+
+    *appstate = app.release();
+    return SDL_APP_CONTINUE;
+} catch (const std::exception& e) {
+    spdlog::error(e.what());
     return SDL_APP_FAILURE;
 }
 
@@ -88,21 +86,18 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
 }
 
 SDL_AppResult SDL_AppIterate(void* appstate)
-{
+try {
     auto app = std::bit_cast<gdemo::application*>(appstate);
 
-    try {
-        app->render_frame(app->ui().wants_keyboard() ? gdemo::move_input{} : read_move_input());
-        return SDL_APP_CONTINUE;
-    } catch (const std::exception& e) {
-        spdlog::error(e.what());
-    }
-
+    app->render_frame(app->ui().wants_keyboard() ? gdemo::move_input{} : read_move_input());
+    return SDL_APP_CONTINUE;
+} catch (const std::exception& e) {
+    spdlog::error(e.what());
     return SDL_APP_FAILURE;
 }
 
 SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
-{
+try {
     auto app = std::bit_cast<gdemo::application*>(appstate);
 
     app->ui().process_event(*event);
@@ -111,11 +106,14 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
     case SDL_EVENT_WINDOW_MINIMIZED:
         spdlog::trace("Minimize window");
         app->pause_rendering(true);
+        // Otherwise SDL keeps calling SDL_AppIterate, which has nothing to do
+        SDL_SetHint(SDL_HINT_MAIN_CALLBACK_RATE, "waitevent");
         break;
 
     case SDL_EVENT_WINDOW_RESTORED:
         spdlog::trace("Restore window");
         app->pause_rendering(false);
+        SDL_ResetHint(SDL_HINT_MAIN_CALLBACK_RATE);
         break;
 
     case SDL_EVENT_WINDOW_RESIZED:
@@ -169,6 +167,10 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
     }
 
     return SDL_APP_CONTINUE;
+} catch (const std::exception& e) {
+    // SDL is written in C, so nothing may get through to it
+    spdlog::error(e.what());
+    return SDL_APP_FAILURE;
 }
 
 void SDL_AppQuit(void* appstate, SDL_AppResult result)
