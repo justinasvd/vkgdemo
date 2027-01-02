@@ -10,6 +10,7 @@ export module gdemo:bsp_file;
 import std;
 import glm;
 import :entity;
+import :motion;
 
 /// @brief The file format of Genesis3D levels (GBSP version 15).
 /// @details A file is a sequence of chunks: type, element size and element count as 32-bit
@@ -255,6 +256,7 @@ export struct file {
     std::vector<bsp::palette> palettes;
     std::vector<bsp::sky> skies; // At most one
     std::vector<entity> entities;
+    std::vector<motion> motions; // At most one for each model
 };
 
 /// @brief A bounds-checked cursor.
@@ -533,12 +535,42 @@ static void validate(const file& f)
         case chunk_type::ent_data:
             f.entities = parse_entities(bytes);
             break;
-        default: // Visibility and motion data isn't used
+        case chunk_type::motions:
+            // A level without them is as good, apart from standing still
+            try {
+                f.motions = parse_motions(
+                    {reinterpret_cast<const char*>(bytes.data()), bytes.size()});
+            } catch (const std::runtime_error& e) {
+                spdlog::warn("Nothing is going to move: {}", e.what());
+            }
+            break;
+        default: // Visibility data isn't used
             break;
         }
     }
     validate(f);
     return f;
+}
+
+/// @return The index of the model that `ent` is attached to, or that of the world
+export [[nodiscard]] std::uint32_t find_model(const file& f, const entity& ent)
+{
+    const std::string_view name = value(ent, "Model");
+    if (name.empty()) {
+        return 0;
+    }
+    for (const entity& candidate : f.entities) {
+        if (value(candidate, "classname") == "%Model%" &&
+            same_name(value(candidate, "%name%"), name)) {
+            const float index = numbers(candidate, "Model").value_or(std::array{0.0f})[0];
+            if (index >= 0.0f && index < static_cast<float>(f.models.size())) {
+                return static_cast<std::uint32_t>(index);
+            }
+        }
+    }
+    spdlog::warn("{} belongs to the model '{}', which the level doesn't have",
+                 value(ent, "%name%"), name);
+    return 0;
 }
 
 /// @exception std::runtime_error The file can't be read, or isn't a well-formed level

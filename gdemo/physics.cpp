@@ -54,6 +54,11 @@ static constexpr float units_per_meter = 50.0f;
     return glm::vec3{v.GetX(), v.GetY(), v.GetZ()} * units_per_meter;
 }
 
+[[nodiscard]] static JPH::Quat to_jolt(const glm::quat& q) noexcept
+{
+    return {q.x, q.y, q.z, q.w};
+}
+
 /// @brief The global state of Jolt.
 class jolt_runtime
 {
@@ -160,6 +165,7 @@ struct physics_world::impl {
 
         std::size_t solid_count = 0;
         auto& bodies = system.GetBodyInterfaceNoLock();
+        model_bodies.resize(lvl.models.size());
         for (const auto [i, mdl] : std::views::enumerate(lvl.models)) {
             const auto solids = build_solids(lvl, mdl);
             const JPH::ShapeRefC shape = make_shape(solids);
@@ -175,7 +181,8 @@ struct physics_world::impl {
                 is_world ? JPH::EMotionType::Static : JPH::EMotionType::Kinematic,
                 is_world ? collision_layers::world : collision_layers::moving};
             settings.mUserData = static_cast<JPH::uint64>(i);
-            if (bodies.CreateAndAddBody(settings, JPH::EActivation::DontActivate).IsInvalid()) {
+            model_bodies[i] = bodies.CreateAndAddBody(settings, JPH::EActivation::DontActivate);
+            if (model_bodies[i].IsInvalid()) {
                 throw std::runtime_error{"Too many bodies"};
             }
         }
@@ -217,6 +224,7 @@ struct physics_world::impl {
     jolt_runtime runtime;
     collision_layers layers;
     JPH::PhysicsSystem system;
+    std::vector<JPH::BodyID> model_bodies; // Invalid for the models without anything solid
     JPH::TempAllocatorImplWithMallocFallback scratch{1024 * 1024};
     glm::vec3 mins; // Of the world
     glm::vec3 maxs;
@@ -255,6 +263,22 @@ std::optional<glm::vec3> physics_world::find_room(const glm::vec3& center, float
         }
     }
     return std::nullopt;
+}
+
+void physics_world::move_model(std::uint32_t model, const pose& from, const pose& to,
+                               std::chrono::duration<float> dt)
+{
+    const JPH::BodyID body = impl_->model_bodies.at(model);
+    if (body.IsInvalid()) {
+        return;
+    }
+    // This only sets the velocity, which is all that characters look at. JPH::PhysicsSystem never
+    // gets updated, so the next call has to put the body in place.
+    auto& bodies = impl_->system.GetBodyInterfaceNoLock();
+    bodies.SetPositionAndRotation(body, JPH::RVec3{to_jolt(from.position)},
+                                  to_jolt(from.orientation), JPH::EActivation::DontActivate);
+    bodies.MoveKinematic(body, JPH::RVec3{to_jolt(to.position)}, to_jolt(to.orientation),
+                         dt.count());
 }
 
 struct character::impl {
@@ -372,7 +396,7 @@ void character::move(const glm::vec3& velocity, float step_height, std::chrono::
     const bool was_supported = impl_->body->IsSupported();
     const glm::vec3 before = position();
     impl_->body->SetLinearVelocity(to_jolt(velocity));
-    // That gravity is the force on what is underfoot, which doesn't move yet
+    // That gravity is the force on what is underfoot, which doesn't give way
     impl_->with_filters(&JPH::CharacterVirtual::ExtendedUpdate, dt.count(), JPH::Vec3::sZero(),
                         settings);
 
@@ -395,6 +419,12 @@ glm::vec3 character::position() const
 glm::vec3 character::velocity() const noexcept
 {
     return impl_->velocity;
+}
+
+glm::vec3 character::ground_velocity() const
+{
+    impl_->body->UpdateGroundVelocity();
+    return from_jolt(impl_->body->GetGroundVelocity());
 }
 
 bool character::is_on_ground() const

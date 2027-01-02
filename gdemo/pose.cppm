@@ -58,6 +58,14 @@ export struct pose {
     }
 };
 
+/// @return The matrix that takes a point from the space of `p` to the world
+export [[nodiscard]] glm::mat4 to_matrix(const pose& p) noexcept
+{
+    glm::mat4 res = glm::mat4_cast(p.orientation);
+    res[3] = glm::vec4{p.position, 1.0f};
+    return res;
+}
+
 /// @param t From 0, which gives `from`, to 1, which gives `to`
 export [[nodiscard]] pose interpolate(const pose& from, const pose& to, float t) noexcept
 {

@@ -160,8 +160,12 @@ void walk_controller::step(const move_input& in, std::chrono::duration<float> dt
         velocity = glm::mix(wanted, velocity, remaining(dt, reaction_time));
     }
 
+    // Goes along with what it stands on. In the air, the velocity already has that.
+    const glm::vec3 ground = on_ground ? body_.ground_velocity() : glm::vec3{0.0f};
+    velocity += ground;
+
     const glm::vec3 before = standing_eye();
-    velocity.y = -fall_speed_;
+    velocity.y = ground.y - fall_speed_;
     body_.move(velocity, s.step_height, dt);
 
     // Hitting something takes the speed away
@@ -173,7 +177,7 @@ void walk_controller::step(const move_input& in, std::chrono::duration<float> dt
 
     // Whatever isn't part of a jump or a fall is a step
     const float rise = standing_eye().y - before.y;
-    const float expected = on_ground && !jump ? 0.0f : velocity.y * dt.count();
+    const float expected = (on_ground && !jump ? ground.y : velocity.y) * dt.count();
     eye_offset_.y -= rise - std::clamp(rise, std::min(expected, 0.0f), std::max(expected, 0.0f));
     static constexpr float catch_up_time = 0.06f;
     eye_offset_ *= remaining(dt, catch_up_time);

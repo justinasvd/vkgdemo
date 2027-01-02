@@ -27,6 +27,7 @@ export import :level_scene;
 export import :level_shaders;
 export import :level_solids;
 export import :mirrors;
+export import :motion;
 export import :noise;
 export import :particles;
 export import :physics;

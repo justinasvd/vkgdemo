@@ -125,6 +125,7 @@ set(SOURCE_FILES
   gdemo/bsp/level_effects.cppm
   gdemo/bsp/level_mesh.cppm
   gdemo/bsp/level_solids.cppm
+  gdemo/bsp/motion.cppm
   gdemo/camera.cppm
   gdemo/fixed_timestep.cppm
   gdemo/fly_controller.cppm

@@ -19,12 +19,12 @@ export [[nodiscard]] std::string_view value(const entity& ent, std::string_view 
     return it != ent.end() ? std::string_view{it->second} : std::string_view{};
 }
 
-/// @brief Parses a property that consists of numbers, with spaces or commas between them.
-/// @return Nothing if there are fewer than N numbers, or if one of them isn't finite
-export template <std::size_t N = 1>
-[[nodiscard]] std::optional<std::array<float, N>> numbers(const entity& ent, std::string_view key)
+/// @brief Parses numbers with spaces or commas between them.
+/// @return Nothing if `text` starts with fewer than N numbers, or if one of them isn't finite
+export template <std::size_t N>
+[[nodiscard]] std::optional<std::array<float, N>> parse_numbers(std::string_view text)
 {
-    std::string_view rest = value(ent, key);
+    std::string_view rest = text;
     std::array<float, N> res;
     for (float& number : res) {
         rest.remove_prefix(std::min(rest.find_first_not_of(" ,"), rest.size()));
@@ -35,6 +35,14 @@ export template <std::size_t N = 1>
         rest.remove_prefix(static_cast<std::size_t>(end - rest.data()));
     }
     return res;
+}
+
+/// @brief Parses a property that consists of numbers.
+/// @return Like parse_numbers()
+export template <std::size_t N = 1>
+[[nodiscard]] std::optional<std::array<float, N>> numbers(const entity& ent, std::string_view key)
+{
+    return parse_numbers<N>(value(ent, key));
 }
 
 /// @overload

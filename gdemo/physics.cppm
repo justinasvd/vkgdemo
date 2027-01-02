@@ -6,6 +6,7 @@ export module gdemo:physics;
 import std;
 import glm;
 import :level;
+import :pose;
 
 /// @brief Collision detection, in the units of the level.
 /// @details Jolt does the work, but only physics.cpp knows that.
@@ -39,6 +40,12 @@ public:
     [[nodiscard]] std::optional<glm::vec3> find_room(const glm::vec3& center, float eye_height,
                                                      const capsule& shape) const;
 
+    /// @brief Moves a model steadily from one place to another. Characters are carried along and
+    /// pushed away when they move for the same time. Then comes the next step.
+    /// @param from Where it has to be by now. At rest, a model is at pose{}.
+    void move_model(std::uint32_t model, const pose& from, const pose& to,
+                    std::chrono::duration<float> dt);
+
 private:
     friend class character;
 
@@ -68,6 +75,9 @@ public:
 
     /// @brief How fast the last move() really was.
     [[nodiscard]] glm::vec3 velocity() const noexcept;
+
+    /// @brief How fast that is moving which it stands on.
+    [[nodiscard]] glm::vec3 ground_velocity() const;
 
     /// @brief Whether it stands on something that isn't too steep.
     [[nodiscard]] bool is_on_ground() const;

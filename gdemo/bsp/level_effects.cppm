@@ -92,27 +92,6 @@ export struct level_effects {
     return std::max(bsp::numbers(ent, key).value_or(std::array{0.0f})[0], 0.0f);
 }
 
-/// @return The model that `ent` is attached to, or the world
-[[nodiscard]] static std::uint32_t find_model(const bsp::file& file, const bsp::entity& ent)
-{
-    const std::string_view name = bsp::value(ent, "Model");
-    if (name.empty()) {
-        return 0;
-    }
-    for (const bsp::entity& candidate : file.entities) {
-        if (bsp::value(candidate, "classname") == "%Model%" &&
-            bsp::same_name(bsp::value(candidate, "%name%"), name)) {
-            const float index = parse_size(candidate, "Model");
-            if (index < static_cast<float>(file.models.size())) {
-                return static_cast<std::uint32_t>(index);
-            }
-        }
-    }
-    spdlog::warn("{} belongs to the model '{}', which the level doesn't have",
-                 bsp::value(ent, "%name%"), name);
-    return 0;
-}
-
 using emitter = level_effects::emitter;
 
 /// @brief Tells from the name of the bitmap, which isn't a part of the level, what the particles
@@ -307,7 +286,7 @@ export [[nodiscard]] level_effects build_level_effects(const bsp::file& file)
             }
             effects.coronas.push_back({
                 .position = *position,
-                .model = find_model(file, ent),
+                .model = bsp::find_model(file, ent),
                 .color = parse_color(ent, "Color").value_or(glm::vec3{1.0f}),
                 .fade_time = parse_size(ent, "FadeTime"),
                 .min_radius = parse_size(ent, "MinRadius"),

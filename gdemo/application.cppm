@@ -21,6 +21,7 @@ import :fixed_timestep;
 import :fly_controller;
 import :frame_rate;
 import :physics;
+import :pose;
 import :stage_time;
 import :walk_controller;
 
@@ -92,6 +93,9 @@ private:
 
     static constexpr float ui_margin = 10.0f; // From the edges of the window
 
+    /// @brief Moves the world on by one tick.
+    void step(const move_input& input);
+
     void show_frame_rate() const;
     void show_settings();
 
@@ -109,6 +113,7 @@ private:
     std::variant<fly_controller, walk_controller> controller_; // Refers to the two above
     fixed_timestep timestep_{tick};
     clock::duration time_{0}; // In the world, which stands still during a pause
+    clock::duration stepped_time_{0}; // The part of it that the simulation has gone through
     clock::time_point last_frame_ = clock::now();
     frame_rate frame_rate_;
 
@@ -160,6 +165,15 @@ void application::look(float dx, float dy) noexcept
     std::visit([&](auto& c) { c.turn(by); }, controller_);
 }
 
+void application::step(const move_input& input)
+{
+    const auto begin = std::exchange(stepped_time_, stepped_time_ + tick);
+    for (const mover& m : level_.movers) {
+        physics_.move_model(m.model, m.at(begin), m.at(stepped_time_), tick);
+    }
+    std::visit([&](auto& c) { c.step(input, tick); }, controller_);
+}
+
 void application::render_frame(const move_input& input)
 {
     if (is_paused_) {
@@ -175,9 +189,10 @@ void application::render_frame(const move_input& input)
     const auto elapsed = std::min(frame_time, max_elapsed);
 
     time_ += elapsed;
-    const float t = timestep_.advance(elapsed, [&](std::chrono::duration<float> dt) {
-        std::visit([&](auto& c) { c.step(input, dt); }, controller_);
-    });
+    const float t = timestep_.advance(elapsed, [&](auto) { step(input); });
+    for (const mover& m : level_.movers) {
+        model_transforms_[m.model] = to_matrix(m.at(time_));
+    }
     ui_.build([this] {
         show_frame_rate();
         show_settings();
