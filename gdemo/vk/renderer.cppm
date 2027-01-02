@@ -54,6 +54,8 @@ public:
 
     void show() { window_.show(); }
 
+    void set_mouse_captured(bool captured) noexcept { window_.set_mouse_captured(captured); }
+
     void resize(vk::Extent2D size);
 
     /// @brief Takes effect with the next frame.

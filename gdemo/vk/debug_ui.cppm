@@ -35,10 +35,23 @@ public:
     [[nodiscard]] image_version add_stages(render_graph& graph, const image_version& picture);
 
     /// @brief Has to see all the events, even while the UI is hidden.
-    void process_event(const SDL_Event& event) { ImGui_ImplSDL3_ProcessEvent(&event); }
+    void process_event(const SDL_Event& event)
+    {
+        ImGui_ImplSDL3_ProcessEvent(&event);
+        if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+            // The button may come up where we can't see it. ImGui would clear this by itself when a
+            // frame begins, but there are no frames while the window is minimized.
+            ImGui::GetIO().ClearInputMouse();
+        }
+    }
 
-    /// @brief Whether the mouse is over the UI, or dragging a part of it.
-    [[nodiscard]] bool wants_mouse() const { return ImGui::GetIO().WantCaptureMouse; }
+    /// @brief Whether the left button is held since a click outside of the UI.
+    /// @details As of the last frame that was built. ImGui keeps track of where a click began, so
+    /// this doesn't change when the mouse moves across the UI.
+    [[nodiscard]] bool is_dragging_outside() const
+    {
+        return ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::GetIO().WantCaptureMouse;
+    }
 
     /// @brief Whether text is being typed into the UI.
     /// @details WantCaptureKeyboard is also set while a slider is dragged, which has no use for the

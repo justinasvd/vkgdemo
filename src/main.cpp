@@ -154,7 +154,7 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
         break;
 
     case SDL_EVENT_MOUSE_MOTION:
-        if ((event->motion.state & SDL_BUTTON_LMASK) && !app->ui().wants_mouse()) {
+        if (app->ui().is_dragging_outside()) {
             app->look(event->motion.xrel, event->motion.yrel);
         }
         break;

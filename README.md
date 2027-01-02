@@ -67,6 +67,7 @@ $ ./build/vkgdemo --level assets/squid.bsp
 
 `W`, `A`, `S` and `D` fly around, `Space` and left `Ctrl` move up and down, and `Shift` speeds things
 up, all relative to the camera. Drag with the left mouse button to look around, and roll with `Q` and `E`.
+The cursor is hidden meanwhile, so the edges of the screen don't get in the way.
 
 `F` switches between flying and walking. On foot, `Space` jumps, `Shift` runs, and the camera stays
 upright.

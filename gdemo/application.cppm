@@ -150,6 +150,9 @@ void application::pause_rendering(bool flag) noexcept
         last_frame_ = clock::now(); // The pause wasn't a very long frame
     }
     is_paused_ = flag;
+    if (is_paused_) {
+        renderer_.set_mouse_captured(false); // No frame is going to do it
+    }
 }
 
 void application::resize(unsigned int width, unsigned int height)
@@ -232,6 +235,7 @@ void application::render_frame(const move_input& input)
         show_settings();
         show_hint();
     });
+    renderer_.set_mouse_captured(ui_.is_dragging_outside()); // To look around without limits
     const frame_view view{
         .eye = {.viewpoint =
                     std::visit([t](const auto& c) { return c.interpolated(t); }, controller_)},

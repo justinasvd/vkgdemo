@@ -32,6 +32,7 @@ private:
     };
 
     std::unique_ptr<SDL_Window, sdl_window_deleter> window_;
+    SDL_FPoint cursor_{}; // Where the mouse was captured
 
 public:
     /// @param title Must not be empty
@@ -46,6 +47,10 @@ public:
     void set_fullscreen(bool fullscreen);
 
     void show();
+
+    /// @brief While the mouse is captured, the cursor is hidden, and the edges of the screen don't
+    /// stop the movement. Afterwards, the cursor is back where it was.
+    void set_mouse_captured(bool captured) noexcept;
 
     SDL_Window* handle() const noexcept { return window_.get(); }
 
@@ -111,6 +116,25 @@ void window::show() // NOSONAR
 {
     if (!SDL_ShowWindow(window_.get())) {
         throw_sdl_error();
+    }
+}
+
+void window::set_mouse_captured(bool captured) noexcept
+{
+    SDL_Window* const win = window_.get();
+    if (captured == SDL_GetWindowRelativeMouseMode(win)) {
+        return;
+    }
+    if (captured) {
+        SDL_GetMouseState(&cursor_.x, &cursor_.y);
+    }
+    // Where this isn't supported, the mouse still works, but only up to the edges
+    if (!SDL_SetWindowRelativeMouseMode(win, captured)) {
+        return;
+    }
+    // Leave the cursor alone if it is in use elsewhere by now
+    if (!captured && (SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS) != 0) {
+        SDL_WarpMouseInWindow(win, cursor_.x, cursor_.y);
     }
 }
 
