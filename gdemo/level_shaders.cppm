@@ -25,6 +25,12 @@ alignas(std::uint32_t) inline constexpr unsigned char corona_frag_code[] = {
 alignas(std::uint32_t) inline constexpr unsigned char corona_vert_code[] = {
 #embed <corona.vert.spv>
 };
+alignas(std::uint32_t) inline constexpr unsigned char fog_light_frag_code[] = {
+#embed <fog_light.frag.spv>
+};
+alignas(std::uint32_t) inline constexpr unsigned char fog_light_vert_code[] = {
+#embed <fog_light.vert.spv>
+};
 alignas(std::uint32_t) inline constexpr unsigned char fullscreen_vert_code[] = {
 #embed <fullscreen.vert.spv>
 };
@@ -49,6 +55,9 @@ alignas(std::uint32_t) inline constexpr unsigned char particles_frag_code[] = {
 alignas(std::uint32_t) inline constexpr unsigned char particles_vert_code[] = {
 #embed <particles.vert.spv>
 };
+alignas(std::uint32_t) inline constexpr unsigned char shadow_vert_code[] = {
+#embed <shadow.vert.spv>
+};
 alignas(std::uint32_t) inline constexpr unsigned char tonemap_frag_code[] = {
 #embed <tonemap.frag.spv>
 };
@@ -72,6 +81,14 @@ alignas(std::uint32_t) inline constexpr unsigned char tonemap_frag_code[] = {
 [[nodiscard]] inline std::span<const std::byte> corona_vert() noexcept
 {
     return std::as_bytes(std::span{corona_vert_code});
+}
+[[nodiscard]] inline std::span<const std::byte> fog_light_frag() noexcept
+{
+    return std::as_bytes(std::span{fog_light_frag_code});
+}
+[[nodiscard]] inline std::span<const std::byte> fog_light_vert() noexcept
+{
+    return std::as_bytes(std::span{fog_light_vert_code});
 }
 [[nodiscard]] inline std::span<const std::byte> fullscreen_vert() noexcept
 {
@@ -104,6 +121,10 @@ alignas(std::uint32_t) inline constexpr unsigned char tonemap_frag_code[] = {
 [[nodiscard]] inline std::span<const std::byte> particles_vert() noexcept
 {
     return std::as_bytes(std::span{particles_vert_code});
+}
+[[nodiscard]] inline std::span<const std::byte> shadow_vert() noexcept
+{
+    return std::as_bytes(std::span{shadow_vert_code});
 }
 [[nodiscard]] inline std::span<const std::byte> tonemap_frag() noexcept
 {

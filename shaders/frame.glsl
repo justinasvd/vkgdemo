@@ -15,7 +15,13 @@ layout(set = 0, binding = 0, std140) uniform frame_uniforms
     float far_plane;
     float time_step; // In seconds since the last frame; huge if the picture is unrelated to it
     float time;      // In seconds
+    uint light_mode; // One of the constants below
 };
+
+// Mirrors light_mode in scene_view.cppm
+const uint lights_baked = 0;      // Everything comes from the lightmaps
+const uint lights_unshadowed = 1; // The dynamic lights are added
+const uint lights_shadowed = 2;   // The static ones are out of the lightmaps, and added as well
 
 // The distance along the view direction, from a value in the depth buffer. It compares to
 // gl_Position.w.

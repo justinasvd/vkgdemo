@@ -9,10 +9,12 @@ layout(location = 0) in vec3 in_pos;
 layout(location = 1) in vec2 in_uv;
 layout(location = 2) in vec2 in_light_uv;
 layout(location = 3) in float in_light_step;
-layout(location = 4) in vec4 in_color;
-layout(location = 5) in uvec4 in_light_styles;
-layout(location = 6) in float in_wave;
-layout(location = 7) in float in_glow;
+layout(location = 4) in vec3 in_normal;
+layout(location = 5) in vec4 in_color;
+layout(location = 6) in vec3 in_ambient;
+layout(location = 7) in uvec4 in_light_styles;
+layout(location = 8) in float in_wave;
+layout(location = 9) in float in_glow;
 
 layout(location = 0) out vec2 out_uv;
 layout(location = 1) out vec2 out_light_uv;
@@ -21,6 +23,7 @@ layout(location = 3) out vec3 out_view_dir;
 layout(location = 4) flat out float out_light_step;
 layout(location = 5) flat out uvec4 out_light_styles;
 layout(location = 6) flat out float out_glow;
+layout(location = 7) out vec3 out_normal;
 
 // Liquids sway sideways. The phase depends on the position, so that vertices which almost coincide
 // stay together.
@@ -38,9 +41,11 @@ void main()
     gl_ClipDistance[0] = dot(clip_plane, vec4(pos, 1.0));
     out_uv = in_uv;
     out_light_uv = in_light_uv;
-    out_color = in_color;
+    // The shadows need all the lights that it has lost
+    out_color = light_mode == lights_shadowed ? vec4(in_ambient, in_color.a) : in_color;
     out_view_dir = pos - eye.xyz;
     out_light_step = in_light_step;
     out_light_styles = in_light_styles;
     out_glow = in_glow;
+    out_normal = mat3(transform) * in_normal;
 }

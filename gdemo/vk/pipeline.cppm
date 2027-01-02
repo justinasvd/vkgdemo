@@ -12,6 +12,7 @@ namespace gdemo
 /// @brief Fixed-function state that varies between stages.
 export struct pipeline_options {
     bool depth_test = false;
+    bool depth_clamp = false;
     vk::FrontFace front_face = vk::FrontFace::eClockwise;
 };
 
@@ -64,7 +65,7 @@ export struct attachment_formats {
 
     const vk::PipelineRasterizationStateCreateInfo rasterization_state{
         {},
-        false,
+        opts.depth_clamp,
         false,
         vk::PolygonMode::eFill,
         vk::CullModeFlagBits::eBack,

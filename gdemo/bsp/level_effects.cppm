@@ -68,8 +68,18 @@ export struct level_effects {
     };
     static_assert(sizeof(emitter) == 128 && offsetof(emitter, slant) == 96);
 
+    /// @brief A ball of glowing fog. Mirrors shaders/fog_light.glsl, in std430.
+    struct fog_light {
+        glm::vec3 position{};
+        float radius = 0.0f;
+        glm::vec3 color{}; // Linear. About what a look through the middle adds.
+        float padding = 0.0f;
+    };
+    static_assert(sizeof(fog_light) == 32);
+
     std::vector<corona> coronas;
     std::vector<emitter> emitters;
+    std::vector<fog_light> fog_lights;
 };
 
 /// @brief Parses a color from 0 to 255, which is meant for a display.
@@ -295,10 +305,22 @@ export [[nodiscard]] level_effects build_level_effects(const bsp::file& file)
                 .max_distance = parse_size(ent, "MaxRadiusDistance"),
                 .max_visible_distance = parse_size(ent, "MaxVisibleDistance"),
             });
+        } else if (type == "FogLight") {
+            const auto position = bsp::vec3(ent, "Origin");
+            const float radius = parse_size(ent, "Radius");
+            if (position && radius > 0.0f) {
+                // A matter of taste
+                static constexpr float scale = 0.07f / 255.0f;
+                const glm::vec3 color = parse_color(ent, "Color").value_or(glm::vec3{1.0f});
+                effects.fog_lights.push_back(
+                    {.position = *position,
+                     .radius = radius,
+                     .color = scale * parse_size(ent, "Brightness") * color});
+            }
         }
     }
-    spdlog::debug("Effects: {} coronas, {} sources of particles", effects.coronas.size(),
-                  effects.emitters.size());
+    spdlog::debug("Effects: {} coronas, {} sources of particles, {} fog lights",
+                  effects.coronas.size(), effects.emitters.size(), effects.fog_lights.size());
     return effects;
 }
 

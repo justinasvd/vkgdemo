@@ -7,10 +7,17 @@ import std;
 import vulkan;
 import glm;
 import :render_graph;
-import :level_mesh;
+import :level_lights;
 
 namespace gdemo
 {
+
+/// @brief Where the light on the surfaces comes from. Mirrors shaders/lights.glsl.
+enum class light_mode : std::uint32_t {
+    baked,      // Only the lightmaps
+    unshadowed, // The dynamic lights are added, and nothing blocks them
+    shadowed,   // The static lights are taken out of the lightmaps, and added as well
+};
 
 /// @brief Per-frame shader input. Mirrors shaders/frame.glsl, in std140.
 struct frame_uniforms {
@@ -24,8 +31,9 @@ struct frame_uniforms {
     float far_plane;
     float time_step;
     float time;
+    enum light_mode light_mode;
 };
-static_assert(sizeof(frame_uniforms) == 212);
+static_assert(sizeof(frame_uniforms) == 216);
 
 /// @brief Of everything that is drawn before tone mapping, where light can be brighter than white.
 /// @details Every device can blend and filter it.

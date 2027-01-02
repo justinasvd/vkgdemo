@@ -30,7 +30,8 @@ public:
 
     /// @brief Adds the stage that draws the level as the mirror shows it.
     /// @param depth Only used in passing
-    [[nodiscard]] scene_images add_reflection(render_graph& graph, const image_version& depth);
+    [[nodiscard]] scene_images add_reflection(render_graph& graph, const surface_lights& lights,
+                                              const image_version& depth);
 
     /// @brief The camera of add_reflection(), for the effects that show in the mirror.
     [[nodiscard]] scene_view reflected_view() const
@@ -43,6 +44,7 @@ public:
     /// @param uniforms Of the camera that sees the mirror
     [[nodiscard]] scene_images add_surface(render_graph& graph, const image_version& reflection,
                                            const node_handle<buffer_resource>& uniforms,
+                                           const surface_lights& lights,
                                            const scene_images& target);
 
     /// @brief Finds the mirror to reflect in this frame. Comes after level_geometry::update().
@@ -52,6 +54,9 @@ public:
 
     /// @brief The mirror that reflects in this frame.
     [[nodiscard]] std::optional<std::uint32_t> visible() const noexcept { return visible_; }
+
+    /// @brief Of the mirrored camera, if there is one in this frame.
+    [[nodiscard]] const frame_uniforms& uniforms() const noexcept { return uniforms_; }
 
 private:
     [[nodiscard]] std::optional<std::uint32_t> find_visible(const frame_uniforms& viewer) const;
@@ -78,7 +83,8 @@ mirrors::mirrors(const device& dev, render_graph& graph, level_geometry& geometr
     uniform_buffer_->schedule_upload(std::span<const frame_uniforms>{&uniforms_, 1});
 }
 
-scene_images mirrors::add_reflection(render_graph& graph, const image_version& depth)
+scene_images mirrors::add_reflection(render_graph& graph, const surface_lights& lights,
+                                     const image_version& depth)
 {
     auto image =
         graph.add<image_resource>("reflection", vk::ImageUsageFlagBits::eColorAttachment |
@@ -86,7 +92,7 @@ scene_images mirrors::add_reflection(render_graph& graph, const image_version& d
     image->format(hdr_format);
 
     auto stage = graph.add<graphics_stage>("reflection");
-    geometry_.set_up(*stage, uniform_buffer_);
+    geometry_.set_up(*stage, uniform_buffer_, lights);
     stage->set_front_face(vk::FrontFace::eCounterClockwise);
     stage->set_condition([this] { return visible_.has_value(); });
     stage->set_on_record([this](const graphics_pass& pass, const vk::raii::CommandBuffer& cmd_buf) {
@@ -100,10 +106,10 @@ scene_images mirrors::add_reflection(render_graph& graph, const image_version& d
 
 scene_images mirrors::add_surface(render_graph& graph, const image_version& reflection,
                                   const node_handle<buffer_resource>& uniforms,
-                                  const scene_images& target)
+                                  const surface_lights& lights, const scene_images& target)
 {
     auto stage = graph.add<graphics_stage>("mirror");
-    geometry_.set_up(*stage, uniforms, mirror_frag_);
+    geometry_.set_up(*stage, uniforms, lights, mirror_frag_);
     stage->bind_texture(reflection, 2);
     stage->set_on_record([this](const graphics_pass& pass, const vk::raii::CommandBuffer& cmd_buf) {
         if (visible_) {

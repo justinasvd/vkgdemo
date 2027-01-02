@@ -123,6 +123,7 @@ set(SOURCE_FILES
   gdemo/bsp/entity.cppm
   gdemo/bsp/level.cppm
   gdemo/bsp/level_effects.cppm
+  gdemo/bsp/level_lights.cppm
   gdemo/bsp/level_mesh.cppm
   gdemo/bsp/level_solids.cppm
   gdemo/bsp/motion.cppm
@@ -136,12 +137,15 @@ set(SOURCE_FILES
   gdemo/physics.cppm
   gdemo/pose.cppm
   gdemo/scene/coronas.cppm
+  gdemo/scene/fog_lights.cppm
   gdemo/scene/level_geometry.cppm
   gdemo/scene/level_scene.cppm
+  gdemo/scene/lighting.cppm
   gdemo/scene/mirrors.cppm
   gdemo/scene/particles.cppm
   gdemo/scene/post_processing.cppm
   gdemo/scene/scene_view.cppm
+  gdemo/scene/shadow_maps.cppm
   gdemo/stage_time.cppm
   gdemo/vk/api_c_str.cppm
   gdemo/vk/debug_ui.cppm
@@ -169,6 +173,8 @@ set(SHADER_FILES
   shaders/corona.frag
   shaders/corona.vert
   shaders/debug_ui.frag
+  shaders/fog_light.frag
+  shaders/fog_light.vert
   shaders/fullscreen.vert
   shaders/level.frag
   shaders/level.vert
@@ -177,6 +183,7 @@ set(SHADER_FILES
   shaders/particles.comp
   shaders/particles.frag
   shaders/particles.vert
+  shaders/shadow.vert
   shaders/tonemap.frag
 )
 set(SHADER_BINARY_DIR ${CMAKE_CURRENT_BINARY_DIR}/shaders)

@@ -6,9 +6,12 @@ export module gdemo:level_scene;
 import :camera;
 import :coronas;
 import :device;
+import :fog_lights;
 import :level_effects;
 import :level_geometry;
+import :level_lights;
 import :level_mesh;
+import :lighting;
 import :mirrors;
 import :particles;
 import :post_processing;
@@ -26,6 +29,8 @@ export struct picture_settings {
     float bloom = 0.1f;    // The share of the light that is spread around; 0 turns it off
     float coronas = 1.0f;  // How bright they are; 0 turns them off
     bool particles = true;
+    bool lights = true;  // Otherwise there are only the lightmaps
+    bool shadows = true; // Otherwise the static lights stay in the lightmaps
 };
 
 /// @brief What the simulation wants to show.
@@ -46,7 +51,8 @@ export class [[nodiscard("level_scene is what the stages of the graph refer to")
 {
 public:
     /// @param graph Must outlive the scene, and not be rendered any more once the scene is gone
-    level_scene(const device& dev, render_graph& graph, level_mesh mesh, level_effects effects);
+    level_scene(const device& dev, render_graph& graph, level_mesh mesh, level_lights lights,
+                level_effects effects);
 
     // Stages refer to it
     level_scene(level_scene&&) = delete;
@@ -57,6 +63,7 @@ public:
     {
         vk::PhysicalDeviceFeatures res;
         res.shaderClipDistance = true;
+        res.depthClamp = true;
         return res;
     }
 
@@ -75,8 +82,10 @@ private:
 
     node_handle<buffer_resource> uniform_buffer_;
     level_geometry geometry_;
+    lighting lighting_;
     mirrors mirrors_;
     particles particles_;
+    fog_lights fog_lights_;
     coronas coronas_;
     post_processing post_processing_;
 
@@ -85,12 +94,14 @@ private:
 };
 
 level_scene::level_scene(const device& dev, render_graph& graph, level_mesh mesh,
-                         level_effects effects)
+                         level_lights lights, level_effects effects)
     : uniform_buffer_(
           graph.add<buffer_resource>("frame uniforms", vk::BufferUsageFlagBits::eUniformBuffer))
     , geometry_(dev, graph, std::move(mesh))
+    , lighting_(dev, graph, geometry_, std::move(lights))
     , mirrors_(dev, graph, geometry_)
     , particles_(dev, graph, std::move(effects.emitters))
+    , fog_lights_(dev, graph, std::move(effects.fog_lights))
     , coronas_(dev, graph, std::move(effects.coronas))
     , post_processing_(dev)
 {
@@ -111,23 +122,26 @@ image_version level_scene::add_stages(render_graph& graph, const image_version& 
 
     const auto add_effects = [&](const scene_view& view, scene_images picture) {
         picture.color = particles_.add_stages(graph, view, picture);
+        picture.color = fog_lights_.add_stages(graph, view, picture);
         return coronas_.add_stages(graph, view, picture);
     };
+
+    const surface_lights lights = lighting_.add_stages(graph);
 
     scene_images picture{.color = color, .depth = depth};
     load_op load = load_op::clear;
     if (!geometry_.mesh().mirrors.empty()) {
         // First the level as the mirror shows it, then the mirror with this image on it, and then
         // the level around it
-        const scene_images reflection = mirrors_.add_reflection(graph, picture.depth);
+        const scene_images reflection = mirrors_.add_reflection(graph, lights, picture.depth);
         picture.depth = reflection.depth;
         picture = mirrors_.add_surface(graph, add_effects(mirrors_.reflected_view(), reflection),
-                                       uniform_buffer_, picture);
+                                       uniform_buffer_, lights, picture);
         load = load_op::load;
     }
 
     auto level = graph.add<graphics_stage>("level");
-    geometry_.set_up(*level, uniform_buffer_);
+    geometry_.set_up(*level, uniform_buffer_, lights);
     level->set_on_record([this](const graphics_pass& pass, const vk::raii::CommandBuffer& cmd_buf) {
         geometry_.draw(pass, cmd_buf, uniforms_.eye, mirrors_.visible());
     });
@@ -144,7 +158,11 @@ void level_scene::update(const frame_view& view, vk::Extent2D extent)
     geometry_.update(view.model_transforms, view.time);
     update_uniforms(view, extent);
     mirrors_.update(uniforms_, extent);
+    const std::array views{&std::as_const(uniforms_), &mirrors_.uniforms()};
+    lighting_.update(view.time, uniforms_.light_mode,
+                     std::span{views}.first(mirrors_.visible() ? 2 : 1));
     particles_.enable(view.picture.particles);
+    fog_lights_.enable(view.picture.lights);
     coronas_.update(view.model_transforms, view.picture.coronas);
     post_processing_.update(view.picture.exposure, view.picture.bloom);
 }
@@ -181,6 +199,9 @@ void level_scene::update_uniforms(const frame_view& view, vk::Extent2D extent)
     uniforms_.time_step = is_jump ? 1e6f : step.count();
     last_time_ = view.time;
     uniforms_.time = view.time.count();
+    uniforms_.light_mode = !view.picture.lights    ? light_mode::baked
+                           : !view.picture.shadows ? light_mode::unshadowed
+                                                   : light_mode::shadowed;
 
     uniform_buffer_->schedule_upload(std::span<const frame_uniforms>{&uniforms_, 1});
 }

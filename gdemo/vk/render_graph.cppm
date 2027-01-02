@@ -262,9 +262,25 @@ public:
     /// @details Has no effect with bind_to_swapchain().
     void halve(std::uint32_t n) noexcept { halvings_ = n; }
 
+    /// @brief Gives this image a size of its own, and makes it keep what stages draw from one frame
+    /// to the next, whatever happens to the swapchain.
+    /// @details So load_op::load works for the first stage that writes it, too. What it finds in
+    /// the very first frame is nothing in particular. Has no effect with bind_to_swapchain().
+    void persist(vk::Extent2D extent) noexcept { own_extent_ = extent; }
+    [[nodiscard]] bool is_persistent() const noexcept { return own_extent_.has_value(); }
+
+    /// @brief Makes shaders see a sampler2DShadow, which compares a value with the depth in the
+    /// image. Only for depth attachments.
+    /// @param op Applies to the value, the depth and a result of 1, in this order
+    void compare(vk::CompareOp op) noexcept { compare_op_ = op; }
+    [[nodiscard]] std::optional<vk::CompareOp> compare() const noexcept { return compare_op_; }
+
     /// @param full The size of the swapchain
     [[nodiscard]] vk::Extent2D extent(vk::Extent2D full) const noexcept
     {
+        if (own_extent_) {
+            return *own_extent_;
+        }
         return {std::max(full.width >> halvings_, 1u), std::max(full.height >> halvings_, 1u)};
     }
 
@@ -281,6 +297,8 @@ private:
     vk::Format format_ = vk::Format::eUndefined;
     vk::ImageUsageFlags usage_;
     std::uint32_t halvings_ = 0;
+    std::optional<vk::Extent2D> own_extent_;
+    std::optional<vk::CompareOp> compare_op_;
     bool bound_to_swapchain_ = false;
 };
 
@@ -508,8 +526,8 @@ public:
 
     /// @brief Samples what other stages have drawn, through `binding` in descriptor set 0. Implies
     /// read().
-    /// @details Shaders see a sampler2D, which doesn't repeat. The image has to be created with
-    /// vk::ImageUsageFlagBits::eSampled.
+    /// @details Shaders see a sampler2D, which doesn't repeat, or what image_resource::compare()
+    /// says. The image has to be created with vk::ImageUsageFlagBits::eSampled.
     void bind_texture(const image_version& img, std::uint32_t binding)
     {
         read(img);
@@ -578,6 +596,8 @@ public:
         none = 0,
         depth_test = 1 << 0,
         depth_write = 1 << 1,
+        depth_clamp = 1 << 2, // Flattens what is in front of the near plane, instead of cutting it
+                              // off. Needs the feature of the same name.
     };
 
     using runtime_type = graphics_pass;
@@ -887,6 +907,7 @@ vk::raii::Pipeline graphics_stage::build_graphics_pipeline(
                                     blend_attachment_, extent, layout, formats,
                                     {
                                         .depth_test = has_option(options::depth_test),
+                                        .depth_clamp = has_option(options::depth_clamp),
                                         .front_face = front_face_,
                                     },
                                     name());
@@ -1156,7 +1177,8 @@ public:
         instantiate(dev, swapch);
     }
 
-    /// @brief Recreates what depends on the swapchain, which excludes buffers and textures.
+    /// @brief Recreates what depends on the swapchain, which excludes buffers, textures, and images
+    /// that persist.
     /// @note The device must be idle.
     void rebuild_swapchain_targets(const device& dev, const swapchain& swapch);
 
@@ -1313,7 +1335,8 @@ auto render_graph::topological_sort() const -> storage_t<std::size_t>
         for (const auto& [target, load] : stages[s]->writes_) {
             if (target.version != 0) {
                 add_producer(s, target);
-            } else if (load == load_op::load && target.kind == type_index<image_resource>()) {
+            } else if (load == load_op::load && target.kind == type_index<image_resource>() &&
+                       !nodes<image_resource>()[target.index].is_persistent()) {
                 throw std::logic_error{std::format("Stage '{}' loads {}, which nothing has "
                                                    "written yet",
                                                    stages[s]->name(), resource_name(target))};
@@ -1389,6 +1412,7 @@ void render_graph::instantiate(const device& dev, const swapchain& swapch)
         throw std::logic_error{"More than one image is backed by the swapchain"};
     }
 
+    reset_runtime<image_resource>(); // Even those that persist
     auto& buffers = reset_runtime<buffer_resource>();
     buffers.resize(nodes<buffer_resource>().size());
     for (auto&& [buf, physical] : std::views::zip(nodes<buffer_resource>(), buffers)) {
@@ -1458,16 +1482,33 @@ void render_graph::instantiate(const device& dev, const swapchain& swapch)
                          vk::SamplerAddressMode::eClampToEdge,
                          vk::SamplerAddressMode::eClampToEdge,
                          vk::SamplerAddressMode::eClampToEdge,
+                         0.0f,
+                         false,
+                         0.0f,
+                         img.compare().has_value(),
+                         img.compare().value_or(vk::CompareOp::eNever),
                      }),
                      img.name());
 }
 
 void render_graph::rebuild_swapchain_targets(const device& dev, const swapchain& swapch)
 {
+    auto old_images = std::exchange(runtime<image_resource>(), {});
     auto& images = reset_runtime<image_resource>();
+
+    // Don't keep two sets of the others at a time
+    for (auto&& [img, old] : std::views::zip(nodes<image_resource>(), old_images)) {
+        if (!img.is_persistent()) {
+            const auto unused = std::move(old);
+        }
+    }
 
     spdlog::trace("Allocating images:");
     for (auto& img : nodes<image_resource>()) {
+        if (img.is_persistent() && images.size() < old_images.size()) {
+            images.push_back(std::move(old_images[images.size()]));
+            continue;
+        }
         if (img.is_bound_to_swapchain()) {
             spdlog::trace("   - {} (swapchain target)", img.name());
             img.format(swapch.format());

@@ -11,6 +11,7 @@ import std;
 import glm;
 import :bsp_file;
 import :entity;
+import :level_lights;
 
 namespace gdemo
 {
@@ -34,7 +35,9 @@ export struct level_mesh {
         std::array<float, 2> uv;
         std::array<float, 2> light_uv;
         float light_step = 0.0f; // From the lightmap of one style to that of the next one, in u
+        std::array<std::int16_t, 4> normal{}; // In snorm; zero if lights don't matter
         std::array<std::uint8_t, 4> color{255, 255, 255, 255};
+        std::array<std::uint8_t, 4> ambient{255, 255, 255, 255}; // Color without the static lights
         std::array<std::uint8_t, 4> light_styles; // All no_style if there is no lightmap
         float wave = 0.0f;                       // 1 if it sways in a liquid, otherwise 0
         float glow = 0.0f; // How far white texels go beyond white, for what gives off light
@@ -69,6 +72,13 @@ export struct level_mesh {
         glm::vec4 plane{};       // The dot product with (p, 1) is the distance of p in front of it
     };
 
+    /// @brief What of a model blocks light.
+    struct occluder {
+        std::uint32_t model = 0; // Index of a bsp::model
+        std::uint32_t first_index = 0;
+        std::uint32_t index_count = 0;
+    };
+
     // The vertices of every model are where they belong in the level while it is at rest
     std::vector<vertex> vertices;
     std::vector<std::uint32_t> indices;
@@ -78,45 +88,17 @@ export struct level_mesh {
     std::vector<batch> translucent; // One for each face, because these have to be sorted
     std::vector<mirror> mirrors;    // Their faces are among the translucent ones
 
+    std::vector<std::uint32_t> occluder_indices;
+    std::vector<occluder> occluders; // At most one for each model
+
     std::vector<texture> textures;
-    texture lightmap;
+    texture lightmap; // The second layer is without the static lights
 
     // Its layers are in the order of bsp::sky::textures
     std::optional<std::uint32_t> sky_texture;
     glm::vec3 sky_axis{0.0f, 1.0f, 0.0f};
     float sky_degrees_per_minute = 0.0f;
 };
-
-/// @brief Genesis3D numbers the patterns in which lights flicker or pulse.
-export inline constexpr std::size_t light_style_count = 12;
-
-/// @return The brightness of each style, 0 to 1
-export [[nodiscard]] std::array<float, light_style_count> light_style_intensities(
-    std::chrono::duration<float> time)
-{
-    // From 'a' (off) to 'z' (full), ten steps per second
-    static constexpr std::array<std::string_view, light_style_count> patterns{
-        "z",
-        "mmnmmommommnonmmonqnmmo",
-        "abcdefghijklmnopqrstuvwxyzyxwvutsrqponmlkjihgfedcba",
-        "mmmmmaaaaammmmmaaaaaabcdefgabcdefg",
-        "mamamamamama",
-        "jklmnopqrstuvwxyzyxwvutsrqponmlkj",
-        "nmonqnmomnmomomno",
-        "mmmaaaabcdefgmmmmaaaammmaamm",
-        "mmmaaammmaaammmabcdefaaaammmmabcdefmmmaaaa",
-        "aaaaaaaazzzzzzzz",
-        "mmamammmmammamamaaamammma",
-        "abcdefghijklmnopqrrqponmlkjihgfedcba",
-    };
-    const auto step = static_cast<std::size_t>(time.count() * 10.0f);
-
-    std::array<float, light_style_count> res;
-    std::ranges::transform(patterns, res.begin(), [step](std::string_view pattern) {
-        return static_cast<float>(pattern[step % pattern.size()] - 'a') / ('z' - 'a');
-    });
-    return res;
-}
 
 /// @brief Appends all the mip levels as premultiplied RGBA.
 static void append_texels(const bsp::file& file, const bsp::texture& tex,
@@ -133,6 +115,21 @@ static void append_texels(const bsp::file& file, const bsp::texture& tex,
         }
         out.push_back(std::byte{hole ? std::uint8_t{0} : std::uint8_t{255}});
     }
+}
+
+[[nodiscard]] static std::array<std::uint8_t, 3> to_unorm8(glm::vec3 color) noexcept
+{
+    const auto channel = [](float c) {
+        return static_cast<std::uint8_t>(std::clamp(c, 0.0f, 255.0f));
+    };
+    return {channel(color.x), channel(color.y), channel(color.z)};
+}
+
+/// @return What is left of `color` once `light`, in units of 1 / 255, is gone
+[[nodiscard]] static std::array<std::uint8_t, 3> without(std::array<std::uint8_t, 3> color,
+                                                         glm::vec3 light) noexcept
+{
+    return to_unorm8(glm::vec3{color[0], color[1], color[2]} - light);
 }
 
 /// @brief Packs the lightmaps of all the faces into one texture.
@@ -171,7 +168,7 @@ public:
             throw std::runtime_error{"The level has too many lightmaps"};
         }
 
-        texels_.resize(std::size_t{width} * height_ * 4);
+        texels_.resize(std::size_t{width} * height_ * 4 * layers);
         for (const std::size_t i : order) {
             copy(file, i);
         }
@@ -185,11 +182,37 @@ public:
                 (static_cast<float>(y) + t + 0.5f) / static_cast<float>(height_)};
     }
 
+    /// @brief Takes the light that the static lights have contributed out of the second layer.
+    /// @param light_at Called with the position of a texel in the lightmap, and a light style.
+    /// Returns the light in units of 1 / 255.
+    void take_out(const bsp::file& file, std::size_t face,
+                  std::invocable<float, float, std::uint32_t> auto light_at)
+    {
+        const bsp::face& fc = file.faces[face];
+        const auto [x0, y0] = origins_[face];
+        for (std::size_t style = 0; style != fc.style_count(); ++style) {
+            for (std::int32_t t = 0; t != fc.light_height; ++t) {
+                for (std::int32_t s = 0; s != fc.light_width; ++s) {
+                    const std::size_t x = x0 + style * fc.light_width + s;
+                    std::byte* texel = &texels_[((height_ + y0 + t) * width + x) * 4];
+                    const auto rest =
+                        without(std::array{std::to_integer<std::uint8_t>(texel[0]),
+                                           std::to_integer<std::uint8_t>(texel[1]),
+                                           std::to_integer<std::uint8_t>(texel[2])},
+                                light_at(static_cast<float>(s), static_cast<float>(t),
+                                         fc.light_styles[style]));
+                    std::ranges::copy(std::as_bytes(std::span{rest}), texel);
+                }
+            }
+        }
+    }
+
     [[nodiscard]] level_mesh::texture release() &&
     {
         return {.name = "lightmaps",
                 .width = width,
                 .height = height_,
+                .layers = layers,
                 .texels = std::move(texels_),
                 .repeat = false};
     }
@@ -200,7 +223,10 @@ private:
     // What every Vulkan device supports
     static constexpr std::uint32_t max_height = 4096;
 
-    /// @brief Copies the maps of a face next to each other, in the order of its styles.
+    static constexpr std::uint32_t layers = 2;
+
+    /// @brief Copies the maps of a face next to each other, in the order of its styles, to both
+    /// layers.
     void copy(const bsp::file& file, std::size_t i)
     {
         const bsp::face& fc = file.faces[i];
@@ -212,13 +238,16 @@ private:
         const std::uint8_t* src = file.lightmap_data.data() + fc.light_offset + 1;
         for (std::size_t style = 0; style != fc.style_count(); ++style) {
             for (std::size_t y = 0; y != h; ++y) {
-                std::byte* dst = &texels_[((y0 + y) * width + x0 + style * w) * 4];
+                const std::size_t first = ((y0 + y) * width + x0 + style * w) * 4;
+                std::byte* dst = &texels_[first];
                 for (std::size_t x = 0; x != w; ++x) {
                     *dst++ = std::byte{*src++};
                     *dst++ = std::byte{*src++};
                     *dst++ = std::byte{*src++};
                     *dst++ = std::byte{255};
                 }
+                std::copy_n(&texels_[first], w * 4,
+                            &texels_[first + std::size_t{width} * height_ * 4]);
             }
         }
     }
@@ -239,14 +268,6 @@ private:
     // The level compiler may have rounded an end that lies on a texel the other way
     const bool missing = static_cast<std::int32_t>(hi - lo) + 1 < size;
     return missing && min / 16.0f - lo < hi - max / 16.0f ? lo - 1.0f : lo;
-}
-
-[[nodiscard]] static std::array<std::uint8_t, 3> to_unorm8(glm::vec3 color) noexcept
-{
-    const auto channel = [](float c) {
-        return static_cast<std::uint8_t>(std::clamp(c, 0.0f, 255.0f));
-    };
-    return {channel(color.x), channel(color.y), channel(color.z)};
 }
 
 /// @return The motion of each texture of the file
@@ -328,6 +349,84 @@ private:
     return wavy;
 }
 
+/// @return The direction that a face faces
+[[nodiscard]] static glm::vec3 normal_of(const bsp::file& file, const bsp::face& fc) noexcept
+{
+    const glm::vec3 normal = file.planes[fc.plane].normal;
+    return fc.plane_side != 0 ? -normal : normal;
+}
+
+/// @brief Finds the normals that make faces with surface_flags::gouraud look round.
+/// @return One for each element of bsp::file::vert_index; zero for those of other faces
+[[nodiscard]] static std::vector<glm::vec3> find_smooth_normals(const bsp::file& file)
+{
+    std::vector<std::vector<glm::vec3>> around(file.verts.size());
+    const auto for_each_vertex = [&file](auto fn) {
+        for (const bsp::face& fc : file.faces) {
+            if (!file.texinfos[fc.texinfo].has(bsp::surface_flags::gouraud)) {
+                continue;
+            }
+            const glm::vec3 normal = normal_of(file, fc);
+            for (std::int32_t i = fc.first_vert; i != fc.first_vert + fc.n_verts; ++i) {
+                fn(i, normal);
+            }
+        }
+    };
+    for_each_vertex([&](std::int32_t i, glm::vec3 normal) {
+        around[file.vert_index[i]].push_back(normal);
+    });
+
+    std::vector<glm::vec3> normals(file.vert_index.size(), glm::vec3{0.0f});
+    for_each_vertex([&](std::int32_t i, glm::vec3 normal) {
+        // The other side of a thin sheet doesn't count
+        for (const glm::vec3 n : around[file.vert_index[i]]) {
+            if (glm::dot(n, normal) > 0.0f) {
+                normals[i] += n;
+            }
+        }
+        normals[i] = glm::normalize(normals[i]);
+    });
+    return normals;
+}
+
+/// @brief Where the level compiler may have sampled the light for a point of a face.
+/// @param vertices Of the face, which is convex
+/// @return The closest point that is a little inside of the face, and in front of it
+[[nodiscard]] static glm::vec3 light_sample(glm::vec3 point, glm::vec3 normal,
+                                            std::span<const glm::vec3> vertices,
+                                            glm::vec3 center) noexcept
+{
+    static constexpr float margin = 1.0f;
+    // A second round makes up for what the later edges do to the earlier ones
+    for (int round = 0; round != 2; ++round) {
+        for (std::size_t i = 0; i != vertices.size(); ++i) {
+            const glm::vec3 begin = vertices[i];
+            const glm::vec3 edge = vertices[(i + 1) % vertices.size()] - begin;
+            const float length = glm::length(edge);
+            if (length < 0.001f) {
+                continue;
+            }
+            glm::vec3 inwards = glm::cross(normal, edge) / length;
+            float room = glm::dot(center - begin, inwards);
+            if (room < 0.0f) {
+                inwards = -inwards;
+                room = -room;
+            }
+            const float distance = glm::dot(point - begin, inwards);
+            point += std::max(std::min(margin, 0.5f * room) - distance, 0.0f) * inwards;
+        }
+    }
+    return point + margin * normal;
+}
+
+[[nodiscard]] static std::array<std::int16_t, 4> to_snorm16(glm::vec3 v) noexcept
+{
+    const auto channel = [](float c) {
+        return static_cast<std::int16_t>(std::lround(std::clamp(c, -1.0f, 1.0f) * 32767.0f));
+    };
+    return {channel(v.x), channel(v.y), channel(v.z), 0};
+}
+
 /// @return The index of the mirror that a face belongs to. It is added if it isn't there yet.
 [[nodiscard]] static std::uint32_t use_mirror(std::vector<level_mesh::mirror>& mirrors,
                                               const bsp::file& file, const bsp::face& fc,
@@ -371,7 +470,7 @@ private:
     return ti.has(full_bright) ? unlit : 0.0f;
 }
 
-export [[nodiscard]] level_mesh build_level_mesh(const bsp::file& file)
+export [[nodiscard]] level_mesh build_level_mesh(const bsp::file& file, const level_lights& lights)
 {
     using enum bsp::surface_flags;
 
@@ -408,6 +507,7 @@ export [[nodiscard]] level_mesh build_level_mesh(const bsp::file& file)
 
     const std::vector<texture_motion> motions = find_motions(file);
     const std::vector<bool> wavy_vertices = find_wavy_vertices(file);
+    const std::vector<glm::vec3> smooth_normals = find_smooth_normals(file);
 
     // Add textures when the first face needs them
     std::vector<std::optional<std::uint32_t>> texture_map(file.textures.size());
@@ -437,7 +537,9 @@ export [[nodiscard]] level_mesh build_level_mesh(const bsp::file& file)
     // Indices by model and texture
     std::map<std::pair<std::uint32_t, std::uint32_t>, std::vector<std::uint32_t>> opaque;
     std::vector<std::uint32_t> translucent_indices;
+    std::map<std::uint32_t, std::vector<std::uint32_t>> occluders; // By model
 
+    std::vector<glm::vec3> positions; // Of the vertices of one face
     mesh.vertices.reserve(file.vert_index.size());
     for (const auto [face_index, fc] : std::views::enumerate(file.faces)) {
         const bsp::texinfo& ti = file.texinfos[fc.texinfo];
@@ -447,9 +549,9 @@ export [[nodiscard]] level_mesh build_level_mesh(const bsp::file& file)
             continue;
         }
 
-        const auto positions =
+        positions.assign_range(
             std::span{file.vert_index}.subspan(fc.first_vert, fc.n_verts) |
-            std::views::transform([&](std::int32_t i) { return file.verts[i]; });
+            std::views::transform([&](std::int32_t i) { return file.verts[i]; }));
         const auto extent = [&](int axis) {
             return std::ranges::minmax(
                 positions | std::views::transform([&](glm::vec3 v) { return glm::dot(v, ti.axes[axis]); }));
@@ -477,13 +579,40 @@ export [[nodiscard]] level_mesh build_level_mesh(const bsp::file& file)
 
         const auto base = static_cast<std::uint32_t>(mesh.vertices.size());
         const float glow = glow_of(ti);
-        glm::vec3 center{};
+        const bool has_vertex_light =
+            !has_lightmap && !ti.has(full_bright) && (ti.has(gouraud) || ti.has(flat));
+        const glm::vec3 normal = normal_of(file, fc);
+        const glm::vec3 center = std::ranges::fold_left(positions, glm::vec3{0.0f}, std::plus{}) /
+                                 static_cast<float>(fc.n_verts);
+
+        if (has_lightmap) {
+            // The point of the face at a distance along each of the axes
+            const glm::vec3 to_s = glm::cross(ti.axes[1], normal);
+            const glm::vec3 to_t = glm::cross(normal, ti.axes[0]);
+            const glm::vec3 to_normal = glm::cross(ti.axes[0], ti.axes[1]);
+            const float volume = glm::dot(to_normal, normal);
+            const float depth = glm::dot(positions.front(), normal);
+            if (std::abs(volume) > 1e-6f) {
+                atlas.take_out(file, face_index, [&](float s, float t, std::uint32_t style) {
+                    const glm::vec3 point = (16.0f * (s + light_origin[0]) * to_s +
+                                             16.0f * (t + light_origin[1]) * to_t +
+                                             depth * to_normal) /
+                                            volume;
+                    return 255.0f * baked_light(file, lights.baked,
+                                                style < light_style_count ? style : 0,
+                                                light_sample(point, normal, positions, center),
+                                                normal);
+                });
+            }
+        }
+
         for (const auto [i, pos] : std::views::enumerate(positions)) {
             const std::array distance{glm::dot(pos, ti.axes[0]), glm::dot(pos, ti.axes[1])};
             auto& v = mesh.vertices.emplace_back(level_mesh::vertex{
                 .pos = pos,
                 .uv = {coord(distance[0], 0) - offset[0], coord(distance[1], 1) - offset[1]},
                 .light_uv = {},
+                .normal = to_snorm16(has_lightmap || has_vertex_light ? normal : glm::vec3{0.0f}),
                 .light_styles = {bsp::face::no_style, bsp::face::no_style, bsp::face::no_style,
                                  bsp::face::no_style},
                 .wave = wavy_vertices[file.vert_index[fc.first_vert + i]] ? 1.0f : 0.0f,
@@ -499,13 +628,20 @@ export [[nodiscard]] level_mesh build_level_mesh(const bsp::file& file)
                         style = 0;
                     }
                 }
-            } else if (!ti.has(full_bright) && (ti.has(gouraud) || ti.has(flat))) {
-                std::ranges::copy(to_unorm8(file.rgb_verts[fc.first_vert + i]), v.color.begin());
+            } else if (has_vertex_light) {
+                const std::array color = to_unorm8(file.rgb_verts[fc.first_vert + i]);
+                const glm::vec3 smooth = smooth_normals[fc.first_vert + i];
+                const glm::vec3 n = ti.has(gouraud) ? smooth : normal;
+                const glm::vec3 static_light =
+                    255.0f * baked_light(file, lights.baked, 0,
+                                         light_sample(pos, normal, positions, center), n);
+                v.normal = to_snorm16(n);
+                std::ranges::copy(color, v.color.begin());
+                std::ranges::copy(without(color, static_light), v.ambient.begin());
             }
             if (ti.has(translucent) || is_mirror) {
                 v.color[3] = static_cast<std::uint8_t>(std::clamp(ti.alpha, 0.0f, 255.0f));
             }
-            center += pos;
         }
 
         const std::uint32_t texture = is_sky ? *mesh.sky_texture : use_texture(ti.texture);
@@ -518,14 +654,22 @@ export [[nodiscard]] level_mesh build_level_mesh(const bsp::file& file)
                 .texture = texture,
                 .first_index = static_cast<std::uint32_t>(indices.size()),
                 .index_count = static_cast<std::uint32_t>(fc.n_verts - 2) * 3,
-                .center = center / static_cast<float>(fc.n_verts),
+                .center = center,
                 .mirror = is_mirror ? std::optional{use_mirror(mesh.mirrors, file, fc, model)}
                                     : std::nullopt,
                 .see_through = mesh.vertices.back().color[3] != 255,
             });
         }
+        // A face with nothing solid behind it is the surface of a liquid, or some other thin sheet.
+        // The level compiler let the light through as well.
+        const bool blocks_light =
+            !blend && !is_sky && is_solid(file, model, center - 0.5f * normal);
         for (std::uint32_t i = 2; std::cmp_less(i, fc.n_verts); ++i) {
-            indices.append_range(std::array{base, base + i - 1, base + i});
+            const std::array triangle{base, base + i - 1, base + i};
+            indices.append_range(triangle);
+            if (blocks_light) {
+                occluders[model].append_range(triangle);
+            }
         }
     }
 
@@ -538,6 +682,14 @@ export [[nodiscard]] level_mesh build_level_mesh(const bsp::file& file)
             .index_count = static_cast<std::uint32_t>(indices.size()),
         });
         mesh.indices.append_range(indices);
+    }
+    for (const auto& [model, indices] : occluders) {
+        mesh.occluders.push_back({
+            .model = model,
+            .first_index = static_cast<std::uint32_t>(mesh.occluder_indices.size()),
+            .index_count = static_cast<std::uint32_t>(indices.size()),
+        });
+        mesh.occluder_indices.append_range(indices);
     }
     for (level_mesh::batch& b : mesh.translucent) {
         b.first_index += static_cast<std::uint32_t>(mesh.indices.size());

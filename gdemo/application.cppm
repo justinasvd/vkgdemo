@@ -14,6 +14,7 @@ import :debug_ui;
 import :bsp_file;
 import :level;
 import :level_effects;
+import :level_lights;
 import :level_mesh;
 import :level_scene;
 import :camera;
@@ -66,11 +67,19 @@ private:
     application(bsp::file file, const std::string& title, unsigned int width, unsigned int height,
                 window::creation_mode mode, present_policy policy,
                 std::optional<unsigned int> gpu_index)
+        : application(build_level_lights(file), std::move(file), title, width, height, mode, policy,
+                      gpu_index)
+    {
+    }
+
+    application(level_lights lights, bsp::file file, const std::string& title, unsigned int width,
+                unsigned int height, window::creation_mode mode, present_policy policy,
+                std::optional<unsigned int> gpu_index)
         : renderer_(title, width, height, mode,
                     effective_policy(policy, mode == window::creation_mode::fullscreen),
                     level_scene::required_features(), gpu_index)
-        , scene_(renderer_.dev(), renderer_.graph(), build_level_mesh(file),
-                 build_level_effects(file))
+        , scene_(renderer_.dev(), renderer_.graph(), build_level_mesh(file, lights),
+                 std::move(lights), build_level_effects(file))
         , ui_(renderer_.win(), renderer_.inst(), renderer_.dev(), renderer::frames_in_flight)
         , level_(build_level(std::move(file)))
         , model_transforms_(level_.models.size(), glm::mat4{1.0f})
@@ -306,6 +315,10 @@ void application::show_settings()
             p.coronas = percent / 100.0f;
         }
         ImGui::Checkbox("Particles", &p.particles);
+        ImGui::Checkbox("Lights", &p.lights);
+        ImGui::BeginDisabled(!p.lights);
+        ImGui::Checkbox("Shadows", &p.shadows);
+        ImGui::EndDisabled();
         if (ImGui::Button("Reset##picture")) {
             p = {};
         }

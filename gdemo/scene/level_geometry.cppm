@@ -35,6 +35,13 @@ struct draw_constants {
 };
 static_assert(sizeof(draw_constants) == 100);
 
+/// @brief What a stage needs to light surfaces. Mirrors shaders/lights.glsl.
+struct surface_lights {
+    node_handle<buffer_resource> lights;
+    node_handle<buffer_resource> grid;
+    image_version shadow_maps;
+};
+
 /// @brief The surfaces of a level, for any stage that draws them.
 class level_geometry
 {
@@ -49,15 +56,16 @@ public:
 
     /// @brief Gives a stage what it needs to call draw() or draw_mirror().
     /// @param uniforms The frame_uniforms of the camera
-    void set_up(graphics_stage& stage, const node_handle<buffer_resource>& uniforms) const
+    void set_up(graphics_stage& stage, const node_handle<buffer_resource>& uniforms,
+                const surface_lights& lights) const
     {
-        set_up(stage, uniforms, level_frag_);
+        set_up(stage, uniforms, lights, level_frag_);
     }
 
     /// @overload
     /// @param frag Used instead of shaders/level.frag
     void set_up(graphics_stage& stage, const node_handle<buffer_resource>& uniforms,
-                const shader& frag) const;
+                const surface_lights& lights, const shader& frag) const;
 
     /// @brief Moves on to the next frame.
     /// @param model_transforms One for each model. They must stay valid until the frame is
@@ -124,7 +132,9 @@ level_geometry::level_geometry(const device& dev, render_graph& graph, level_mes
     vertices_->add_vertex_attribute(vk::Format::eR32G32Sfloat, offsetof(vertex, uv));
     vertices_->add_vertex_attribute(vk::Format::eR32G32Sfloat, offsetof(vertex, light_uv));
     vertices_->add_vertex_attribute(vk::Format::eR32Sfloat, offsetof(vertex, light_step));
+    vertices_->add_vertex_attribute(vk::Format::eR16G16B16A16Snorm, offsetof(vertex, normal));
     vertices_->add_vertex_attribute(vk::Format::eR8G8B8A8Unorm, offsetof(vertex, color));
+    vertices_->add_vertex_attribute(vk::Format::eR8G8B8A8Unorm, offsetof(vertex, ambient));
     vertices_->add_vertex_attribute(vk::Format::eR8G8B8A8Uint, offsetof(vertex, light_styles));
     vertices_->add_vertex_attribute(vk::Format::eR32Sfloat, offsetof(vertex, wave));
     vertices_->add_vertex_attribute(vk::Format::eR32Sfloat, offsetof(vertex, glow));
@@ -133,7 +143,7 @@ level_geometry::level_geometry(const device& dev, render_graph& graph, level_mes
 }
 
 void level_geometry::set_up(graphics_stage& stage, const node_handle<buffer_resource>& uniforms,
-                            const shader& frag) const
+                            const surface_lights& lights, const shader& frag) const
 {
     stage.set_options(graphics_stage::options::depth_test | graphics_stage::options::depth_write);
     stage.read(vertices_);
@@ -161,6 +171,11 @@ void level_geometry::set_up(graphics_stage& stage, const node_handle<buffer_reso
     stage.add_shader(frag);
 
     stage.bind_texture(lightmap_, 1);
+    stage.read(lights.lights);
+    stage.bind_buffer(lights.lights, 3);
+    stage.read(lights.grid);
+    stage.bind_buffer(lights.grid, 4);
+    stage.bind_texture(lights.shadow_maps, 5);
     for (const auto& tex : textures_) {
         stage.add_material(tex); // Materials are numbered like the textures
     }
