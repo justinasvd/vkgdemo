@@ -4,6 +4,7 @@
 export module gdemo:entity;
 
 import std;
+import glm;
 
 namespace gdemo::bsp
 {
@@ -34,6 +35,13 @@ export template <std::size_t N = 1>
         rest.remove_prefix(static_cast<std::size_t>(end - rest.data()));
     }
     return res;
+}
+
+/// @overload
+export [[nodiscard]] std::optional<glm::vec3> vec3(const entity& ent, std::string_view key)
+{
+    return numbers<3>(ent, key).transform(
+        [](const auto& v) { return glm::vec3{v[0], v[1], v[2]}; });
 }
 
 /// @brief Compares names the way Genesis3D does, which ignores the case of ASCII letters.

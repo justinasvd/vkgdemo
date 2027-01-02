@@ -4,6 +4,7 @@
 export module gdemo:pipeline;
 
 import :device;
+import :shader;
 
 namespace gdemo
 {
@@ -11,7 +12,6 @@ namespace gdemo
 /// @brief Fixed-function state that varies between stages.
 export struct pipeline_options {
     bool depth_test = false;
-    bool depth_write = false;
     vk::FrontFace front_face = vk::FrontFace::eClockwise;
 };
 
@@ -31,7 +31,7 @@ export struct attachment_formats {
 /// @brief Creates a pipeline for dynamic rendering that draws triangles.
 /// @param blend_attachment Applies to all the color attachments
 /// @param extent Fixed, so the pipeline has to be recreated when the size changes. The scissor is
-/// dynamic.
+/// dynamic, and so is whether depth is written.
 /// @param name Shown by debuggers
 [[nodiscard]] vk::raii::Pipeline create_graphics_pipeline(
     const device& dev, std::span<const vk::VertexInputAttributeDescription> attribute_bindings,
@@ -58,7 +58,7 @@ export struct attachment_formats {
     const vk::PipelineDepthStencilStateCreateInfo depth_stencil{
         {},
         opts.depth_test,
-        opts.depth_write,
+        false, // Dynamic
         vk::CompareOp::eLessOrEqual,
     };
 
@@ -105,8 +105,10 @@ export struct attachment_formats {
         {}, 1, &viewport, 1, nullptr,
     };
 
-    static constexpr vk::DynamicState dynamic_scissor = vk::DynamicState::eScissor;
-    const vk::PipelineDynamicStateCreateInfo dynamic_state{{}, 1, &dynamic_scissor};
+    static constexpr std::array dynamic_states{vk::DynamicState::eScissor,
+                                               vk::DynamicState::eDepthWriteEnable};
+    const vk::PipelineDynamicStateCreateInfo dynamic_state{
+        {}, static_cast<std::uint32_t>(dynamic_states.size()), dynamic_states.data()};
 
     const vk::PipelineRenderingCreateInfo rendering_ci = formats.create_info();
     const vk::GraphicsPipelineCreateInfo pipeline_ci{
@@ -131,6 +133,19 @@ export struct attachment_formats {
     };
 
     return dev.named(dev.handle().createGraphicsPipeline(nullptr, pipeline_ci), name);
+}
+
+/// @param name Shown by debuggers
+[[nodiscard]] vk::raii::Pipeline create_compute_pipeline(const device& dev, const shader& sh,
+                                                         vk::PipelineLayout pipeline_layout,
+                                                         api_c_str name)
+{
+    const vk::ComputePipelineCreateInfo pipeline_ci{
+        {},
+        vk::PipelineShaderStageCreateInfo{{}, sh.type(), sh.handle(), sh.entry_point().c_str()},
+        pipeline_layout,
+    };
+    return dev.named(dev.handle().createComputePipeline(nullptr, pipeline_ci), name);
 }
 
 } // namespace gdemo

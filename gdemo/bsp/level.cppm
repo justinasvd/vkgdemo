@@ -27,13 +27,6 @@ export struct level {
     pose start;
 };
 
-[[nodiscard]] static std::optional<glm::vec3> parse_vec3(const bsp::entity& ent,
-                                                         std::string_view key)
-{
-    return bsp::numbers<3>(ent, key).transform(
-        [](const auto& v) { return glm::vec3{v[0], v[1], v[2]}; });
-}
-
 [[nodiscard]] static pose find_start(const bsp::file& file)
 {
     auto it = std::ranges::find(file.entities, "CameraStart1",
@@ -43,9 +36,9 @@ export struct level {
                                [](const bsp::entity& ent) { return bsp::value(ent, "classname"); });
     }
     if (it != file.entities.end()) {
-        if (const auto origin = parse_vec3(*it, "origin")) {
+        if (const auto origin = bsp::vec3(*it, "origin")) {
             // In degrees: pitch down, and yaw from the X axis
-            const glm::vec3 angles = parse_vec3(*it, "angles").value_or(glm::vec3{});
+            const glm::vec3 angles = bsp::vec3(*it, "angles").value_or(glm::vec3{});
             pose start{.position = *origin};
             start.turn({.yaw = glm::radians(angles.y + 90.0f), .pitch = glm::radians(-angles.x)});
             return start;

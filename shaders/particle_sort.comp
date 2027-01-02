@@ -1,0 +1,95 @@
+// SPDX-FileCopyrightText: 2027 Justinas V. Daugmaudis
+// SPDX-License-Identifier: BSL-1.0
+
+#version 450
+
+// A step of a bitonic sort, which puts the farthest particles first. It merges sorted blocks into
+// ones of twice the size: a flip compares the first element of a block with the last one, and so on
+// towards the middle, and then halving the distance again and again cleans up. Steps with small
+// distances share a dispatch, which works on a copy of its part of the list.
+
+const uint group_size = 128; // What every device supports
+layout(local_size_x = group_size) in;
+
+layout(push_constant) uniform sort_constants
+{
+    uint kind;
+    uint block; // The number of elements that the step merges
+};
+
+const uint kind_sort_local = 0;  // Sorts parts of 2 * group_size from scratch
+const uint kind_merge_local = 1; // Finishes a merge within such parts
+const uint kind_flip = 2;
+const uint kind_halve = 3;
+
+layout(set = 0, binding = 1, std430) buffer draw_order
+{
+    uvec2 order[];
+};
+
+shared uvec2 part[2 * group_size];
+
+// The index settles ties, so that particles at the same depth don't swap places all the time
+bool is_wrong(uvec2 first, uvec2 second)
+{
+    return first.x < second.x || (first.x == second.x && first.y > second.y);
+}
+
+uvec2 flip_pair(uint i, uint size)
+{
+    const uint start = i / (size / 2) * size;
+    const uint offset = i % (size / 2);
+    return uvec2(start + offset, start + size - 1 - offset);
+}
+
+uvec2 halve_pair(uint i, uint size)
+{
+    const uint first = i / (size / 2) * size + i % (size / 2);
+    return uvec2(first, first + size / 2);
+}
+
+void compare_local(uvec2 pair)
+{
+    const uvec2 first = part[pair.x];
+    const uvec2 second = part[pair.y];
+    if (is_wrong(first, second)) {
+        part[pair.x] = second;
+        part[pair.y] = first;
+    }
+    barrier();
+}
+
+void main()
+{
+    const uint i = gl_GlobalInvocationID.x;
+    if (kind == kind_flip || kind == kind_halve) {
+        const uvec2 pair = kind == kind_flip ? flip_pair(i, block) : halve_pair(i, block);
+        const uvec2 first = order[pair.x];
+        const uvec2 second = order[pair.y];
+        if (is_wrong(first, second)) {
+            order[pair.x] = second;
+            order[pair.y] = first;
+        }
+        return;
+    }
+
+    const uint local = gl_LocalInvocationID.x;
+    const uint start = gl_WorkGroupID.x * 2 * group_size;
+    part[2 * local] = order[start + 2 * local];
+    part[2 * local + 1] = order[start + 2 * local + 1];
+    barrier();
+    if (kind == kind_sort_local) {
+        for (uint size = 2; size <= 2 * group_size; size *= 2) {
+            compare_local(flip_pair(local, size));
+            for (uint half_size = size / 2; half_size > 1; half_size /= 2) {
+                compare_local(halve_pair(local, half_size));
+            }
+        }
+    } else {
+        for (uint size = 2 * group_size; size > 1; size /= 2) {
+            compare_local(halve_pair(local, size));
+        }
+    }
+    order[start + 2 * local] = part[2 * local];
+    order[start + 2 * local + 1] = part[2 * local + 1];
+}

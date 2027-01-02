@@ -1,17 +1,9 @@
 // SPDX-FileCopyrightText: 2027 Justinas V. Daugmaudis
 // SPDX-License-Identifier: BSL-1.0
 
-// Mirrors frame_uniforms and draw_constants in renderer.cppm
+#include "frame.glsl"
 
-layout(set = 0, binding = 0, std140) uniform frame_uniforms
-{
-    mat4 view_proj;
-    vec4 eye;
-    mat3 sky_rotation;
-    vec4 light_styles[3]; // Intensities of the 12 styles
-    vec4 clip_plane;      // Hides what is behind it
-    float wave_phase;
-};
+// Mirrors draw_constants in renderer.cppm
 
 layout(push_constant) uniform draw_constants
 {

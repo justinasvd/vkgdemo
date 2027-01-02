@@ -13,6 +13,8 @@ export module gdemo:debug_ui;
 
 import :window;
 import :device;
+import :instance;
+import :render_graph;
 
 namespace gdemo
 {
@@ -20,6 +22,7 @@ namespace gdemo
 /// @brief Draws Dear ImGui on top of a frame.
 /// @details ImGui keeps its state in a global, so there can be only one of these. Its backends
 /// bring their own pipeline, buffers and textures, which the render graph knows nothing about.
+/// That also means that it has to go while the window and the device are still there.
 export class [[nodiscard("debug_ui owns GPU resources and must not be discarded")]] debug_ui
 {
 public:
@@ -27,9 +30,9 @@ public:
     debug_ui(const window& win, const instance& inst, const device& dev,
              std::uint32_t frames_in_flight);
 
-    /// @brief Has to be called before the first record(), and again if the formats change.
-    /// @note The device must be idle.
-    void create_pipeline(const vk::PipelineRenderingCreateInfo& formats);
+    /// @brief Adds the stage that draws what was built last.
+    /// @return The picture with the UI on top
+    [[nodiscard]] image_version add_stages(render_graph& graph, const image_version& picture);
 
     /// @brief Has to see all the events, even while the UI is hidden.
     void process_event(const SDL_Event& event) { ImGui_ImplSDL3_ProcessEvent(&event); }
@@ -56,10 +59,12 @@ public:
         ImGui::Render();
     }
 
-    /// @brief Draws what was built last, on attachments with the formats of create_pipeline().
-    void record(vk::CommandBuffer cmd_buf, vk::Extent2D extent) const;
-
 private:
+    /// @note The device must be idle.
+    static void create_pipeline(const vk::PipelineRenderingCreateInfo& formats);
+
+    static void record(vk::CommandBuffer cmd_buf, vk::Extent2D extent);
+
     static void begin_frame();
 
     struct context_deleter {
@@ -75,9 +80,11 @@ private:
 
     struct renderer_backend {
         renderer_backend(const instance& inst, const device& dev, std::uint32_t frames_in_flight);
-        ~renderer_backend() { ImGui_ImplVulkan_Shutdown(); }
+        ~renderer_backend();
         renderer_backend(const renderer_backend&) = delete;
         renderer_backend& operator=(const renderer_backend&) = delete;
+
+        const device& device_;
     };
 
     std::unique_ptr<ImGuiContext, context_deleter> context_;
@@ -120,6 +127,9 @@ static void set_high_contrast(ImGuiStyle& style)
     set(accent_hovered, {ImGuiCol_SliderGrabActive, ImGuiCol_ButtonHovered, ImGuiCol_ButtonActive});
 }
 
+// In pixels, before the scale of the display. Everything else in the UI grows along with it.
+static constexpr float font_size = 20.0f;
+
 [[nodiscard]] static ImGuiContext* create_context(const window& win)
 {
     IMGUI_CHECKVERSION();
@@ -128,11 +138,13 @@ static void set_high_contrast(ImGuiStyle& style)
 
     ImGuiStyle& style = ImGui::GetStyle();
     set_high_contrast(style);
-    const float scale = SDL_GetWindowDisplayScale(win.handle());
-    if (scale > 0.0f) { // Zero if it fails
-        style.ScaleAllSizes(scale);
+    // Zero if it fails
+    if (const float scale = SDL_GetWindowDisplayScale(win.handle()); scale > 0.0f) {
         style.FontScaleDpi = scale;
     }
+    style.FontSizeBase = font_size;
+    static constexpr float default_font_size = 13.0f; // What the sizes in the style are made for
+    style.ScaleAllSizes(style.FontScaleDpi * font_size / default_font_size);
     return context;
 }
 
@@ -145,6 +157,7 @@ debug_ui::platform_backend::platform_backend(const window& win)
 
 debug_ui::renderer_backend::renderer_backend(const instance& inst, const device& dev,
                                              std::uint32_t frames_in_flight)
+    : device_(dev)
 {
     // Does nothing if the Vulkan loader is linked
     const auto load = [](const char* name, void* user_data) {
@@ -183,12 +196,29 @@ debug_ui::renderer_backend::renderer_backend(const instance& inst, const device&
     }
 }
 
+debug_ui::renderer_backend::~renderer_backend()
+{
+    device_.handle().waitIdle(); // Frames in flight may still use its buffers
+    ImGui_ImplVulkan_Shutdown();
+}
+
 debug_ui::debug_ui(const window& win, const instance& inst, const device& dev,
                    std::uint32_t frames_in_flight)
     : context_(create_context(win))
     , platform_(win)
     , renderer_(inst, dev, frames_in_flight)
 {
+}
+
+image_version debug_ui::add_stages(render_graph& graph, const image_version& picture)
+{
+    auto stage = graph.add<graphics_stage>("debug ui");
+    stage->set_on_create(
+        [](const graphics_pass& pass) { create_pipeline(pass.formats.create_info()); });
+    stage->set_on_record([](const graphics_pass& pass, const vk::raii::CommandBuffer& cmd_buf) {
+        record(*cmd_buf, pass.extent);
+    });
+    return stage->write(picture, load_op::load);
 }
 
 void debug_ui::create_pipeline(const vk::PipelineRenderingCreateInfo& formats)
@@ -205,7 +235,7 @@ void debug_ui::begin_frame()
     ImGui::NewFrame();
 }
 
-void debug_ui::record(vk::CommandBuffer cmd_buf, vk::Extent2D extent) const
+void debug_ui::record(vk::CommandBuffer cmd_buf, vk::Extent2D extent)
 {
     ImDrawData* data = ImGui::GetDrawData();
     if (data == nullptr) {

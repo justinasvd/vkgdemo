@@ -110,12 +110,13 @@ constexpr unsigned int device_type_rating(vk::PhysicalDeviceType devtype) noexce
 
 inline constexpr std::uint32_t queue_family_npos = std::numeric_limits<std::uint32_t>::max();
 
-// The graphics queue also presents.
+// The graphics queue also presents, and runs compute shaders.
 [[nodiscard]] static std::uint32_t select_graphics_queue_family(const vk::raii::PhysicalDevice& dev,
                                                                 const window_surface& surface)
 {
     for (std::uint32_t index = 0; const auto& prop : dev.getQueueFamilyProperties()) {
         if ((prop.queueFlags & vk::QueueFlagBits::eGraphics) &&
+            (prop.queueFlags & vk::QueueFlagBits::eCompute) &&
             dev.getSurfaceSupportKHR(index, surface.handle())) {
             return index;
         }

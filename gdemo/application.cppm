@@ -10,9 +10,12 @@ module;
 export module gdemo:application;
 
 import :renderer;
+import :debug_ui;
 import :bsp_file;
 import :level;
+import :level_effects;
 import :level_mesh;
+import :level_scene;
 import :camera;
 import :fixed_timestep;
 import :fly_controller;
@@ -48,7 +51,7 @@ public:
     /// @brief Switches between flying and walking. Flying goes on if there is no room to walk.
     void toggle_walking();
 
-    [[nodiscard]] debug_ui& ui() noexcept { return renderer_.ui(); }
+    [[nodiscard]] debug_ui& ui() noexcept { return ui_; }
 
     /// @brief Turns the camera by a mouse movement in pixels, to the right and down.
     void look(float dx, float dy) noexcept;
@@ -62,9 +65,12 @@ private:
     application(bsp::file file, const std::string& title, unsigned int width, unsigned int height,
                 window::creation_mode mode, present_policy policy,
                 std::optional<unsigned int> gpu_index)
-        : renderer_(title, build_level_mesh(file), width, height, mode,
-                    effective_policy(policy, mode == window::creation_mode::fullscreen), {},
-                    gpu_index)
+        : renderer_(title, width, height, mode,
+                    effective_policy(policy, mode == window::creation_mode::fullscreen),
+                    level_scene::required_features(), gpu_index)
+        , scene_(renderer_.dev(), renderer_.graph(), build_level_mesh(file),
+                 build_level_effects(file))
+        , ui_(renderer_.win(), renderer_.inst(), renderer_.dev(), renderer::frames_in_flight)
         , level_(build_level(std::move(file)))
         , model_transforms_(level_.models.size(), glm::mat4{1.0f})
         , physics_(level_)
@@ -72,6 +78,9 @@ private:
         , present_policy_(policy)
         , is_fullscreen_(mode == window::creation_mode::fullscreen)
     {
+        render_graph& graph = renderer_.graph();
+        std::ignore = ui_.add_stages(graph, scene_.add_stages(graph, renderer_.back_buffer()));
+        renderer_.compile();
     }
 
     /// @brief There is no vsync in full screen mode, whatever was asked for.
@@ -88,7 +97,9 @@ private:
 
     static constexpr std::chrono::milliseconds tick{8};
 
-    renderer renderer_;
+    renderer renderer_; // The two below refer to it
+    level_scene scene_;
+    debug_ui ui_;
 
     level level_;
     std::vector<glm::mat4> model_transforms_;
@@ -167,15 +178,18 @@ void application::render_frame(const move_input& input)
     const float t = timestep_.advance(elapsed, [&](std::chrono::duration<float> dt) {
         std::visit([&](auto& c) { c.step(input, dt); }, controller_);
     });
-    ui().build([this] {
+    ui_.build([this] {
         show_frame_rate();
         show_settings();
     });
-    renderer_.draw({.eye = {.viewpoint = std::visit(
-                                [t](const auto& c) { return c.interpolated(t); }, controller_)},
-                    .time = time_,
-                    .model_transforms = model_transforms_,
-                    .picture = picture_settings_});
+    const frame_view view{
+        .eye = {.viewpoint =
+                    std::visit([t](const auto& c) { return c.interpolated(t); }, controller_)},
+        .time = time_,
+        .model_transforms = model_transforms_,
+        .picture = picture_settings_,
+    };
+    renderer_.draw([&](vk::Extent2D extent) { scene_.update(view, extent); });
 }
 
 void application::show_frame_rate() const
@@ -245,6 +259,8 @@ void application::show_settings()
                                        : "Flying###movement";
     if (ImGui::Begin(title, nullptr,
                      ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing)) {
+        ImGui::PushItemWidth(10.0f * ImGui::GetFontSize()); // Leaves room for the other panel
+
         const auto slider = [](const char* label, float& value, float min, float max) {
             ImGui::SliderFloat(label, &value, min, max, "%.0f", ImGuiSliderFlags_AlwaysClamp);
         };
@@ -269,9 +285,16 @@ void application::show_settings()
                                ImGuiSliderFlags_AlwaysClamp)) {
             p.bloom = percent / 100.0f;
         }
+        percent = 100.0f * p.coronas;
+        if (ImGui::SliderFloat("Coronas", &percent, 0.0f, 300.0f, "%.0f%%",
+                               ImGuiSliderFlags_AlwaysClamp)) {
+            p.coronas = percent / 100.0f;
+        }
+        ImGui::Checkbox("Particles", &p.particles);
         if (ImGui::Button("Reset##picture")) {
             p = {};
         }
+        ImGui::PopItemWidth();
     }
     ImGui::End();
 }

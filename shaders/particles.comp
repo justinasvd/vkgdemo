@@ -1,0 +1,215 @@
+// SPDX-FileCopyrightText: 2027 Justinas V. Daugmaudis
+// SPDX-License-Identifier: BSL-1.0
+
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "frame.glsl"
+#include "particles.glsl"
+
+// Works out where all the particles are, and which of them can be seen.
+//
+// Nothing carries over from one frame to the next: everything about a particle follows from when it
+// was emitted. So the effects don't depend on the frame rate, and are in full swing from the start.
+
+layout(local_size_x = 64) in;
+
+// Mirrors level_effects::emitter
+struct emitter {
+    vec3 position;
+    float interval;
+    vec3 direction;
+    float source_spread;
+    vec3 acceleration;
+    float target_spread;
+    vec3 min_color;
+    float min_size;
+    vec3 max_color;
+    float max_size;
+    float min_speed;
+    float max_speed;
+    float min_life;
+    float max_life;
+    vec2 slant;
+    float height;
+    float pause;
+    uint look;
+    uint first_slot;
+    uint slot_count;
+};
+
+layout(set = 0, binding = 1, std430) readonly buffer emitter_list
+{
+    emitter emitters[];
+};
+layout(set = 0, binding = 2, std430) readonly buffer slot_list
+{
+    uint slot_emitters[]; // no_emitter at the end, where the slots are just for padding
+};
+layout(set = 0, binding = 3, std430) writeonly buffer particle_list
+{
+    particle particles[];
+};
+layout(set = 0, binding = 4, std430) writeonly buffer draw_order
+{
+    uvec2 order[]; // The depth, or 0 if there is nothing to draw, and the index of the particle
+};
+layout(set = 0, binding = 5, std430) buffer draw_command
+{
+    uint vertex_count;
+};
+
+const uint no_emitter = ~0u;
+
+const float two_pi = 6.28318530718;
+
+// PCG, from "Hash Functions for GPU Rendering" by Mark Jarzynski and Marc Olano
+uint random_state;
+
+uint next_random()
+{
+    const uint state = random_state;
+    random_state = state * 747796405u + 2891336453u;
+    const uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+float random(float lo, float hi)
+{
+    return mix(lo, hi, float(next_random() >> 8) / 16777216.0);
+}
+
+vec3 random_in_cube(float extent)
+{
+    const float x = random(-extent, extent);
+    const float y = random(-extent, extent);
+    return vec3(x, y, random(-extent, extent));
+}
+
+// Whether any of a sphere is in front of all the sides of the view frustum
+bool is_in_view(vec3 center, float radius)
+{
+    const mat4 rows = transpose(view_proj);
+    const vec4 planes[5] = vec4[](rows[3] + rows[0], rows[3] - rows[0], rows[3] + rows[1],
+                                  rows[3] - rows[1], clip_plane);
+    for (int i = 0; i != 5; ++i) {
+        if (dot(planes[i], vec4(center, 1.0)) < -radius * length(planes[i].xyz)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Returns false if nobody will see it
+bool simulate(uint slot, out particle p, out float depth)
+{
+    if (slot_emitters[slot] == no_emitter) {
+        return false;
+    }
+    const emitter e = emitters[slot_emitters[slot]];
+
+    // Particle number n is emitted after n intervals, and the slots take turns. Negative ones were
+    // there before the level was.
+    const int count = int(e.slot_count);
+    const int latest = int(floor(time / e.interval));
+    int back = (latest - int(slot - e.first_slot)) % count;
+    back += back < 0 ? count : 0;
+    const int n = latest - back;
+    const float birth = float(n) * e.interval;
+    const float age = time - birth;
+    if (e.pause > 0.0 && fract(birth / (2.0 * e.pause)) >= 0.5) {
+        return false;
+    }
+
+    random_state = uint(n) * 1664525u + slot * 2654435761u;
+    next_random();
+
+    const float speed = random(e.min_speed, e.max_speed);
+    float life = random(e.min_life, e.max_life);
+    vec3 velocity;
+    vec3 position = e.position;
+    if (e.height > 0.0) {
+        // Floats up in circles until it is high enough
+        const float turns = 5.0; // In radians per second
+        const float a = random(-e.slant.x, e.slant.x);
+        const float b = random(-e.slant.y, e.slant.y);
+        const vec2 sideways = vec2(-sin(b) * cos(a), sin(a));
+        velocity = vec3(0.0, speed * cos(a) * cos(b), 0.0);
+        life = e.height / velocity.y;
+        const float phase = random(0.0, two_pi) + turns * age;
+        position.xz += random_in_cube(e.source_spread).xz +
+                       length(sideways) * speed / turns * vec2(cos(phase), sin(phase));
+    } else {
+        // Both ends of the path are blurred. The far one is at a fixed distance.
+        const float target_distance = 50.0;
+        const vec3 source = random_in_cube(e.source_spread);
+        const vec3 path =
+            e.direction * target_distance + random_in_cube(e.target_spread) - source;
+        velocity = path * (speed / max(length(path), 0.001));
+        position += source;
+    }
+    if (age >= life) {
+        return false;
+    }
+
+    p.age = age / life;
+    p.look = e.look;
+    p.seed = random(0.0, 1.0);
+    p.color = mix(e.min_color, e.max_color, random(0.0, 1.0));
+    p.size = random(e.min_size, e.max_size);
+    p.angle = random(0.0, two_pi);
+    p.position = position + age * (velocity + 0.5 * age * e.acceleration);
+    velocity += age * e.acceleration;
+
+    const vec3 phase = random_in_cube(two_pi);
+    const vec3 wander = sin(age * vec3(1.1, 0.7, 1.3) + phase) - sin(phase);
+    const float fade_in = smoothstep(0.0, 0.15, p.age);
+    const float left = 1.0 - p.age;
+    switch (e.look) {
+    case look_smoke:
+        p.position += wander * 8.0;
+        p.size *= mix(0.5, 1.6, sqrt(p.age));
+        p.angle += age * random(-0.4, 0.4);
+        p.opacity = fade_in * left * sqrt(left);
+        break;
+    case look_flame: {
+        p.position += wander * 3.0;
+        p.size *= mix(1.0, 0.45, p.age);
+        p.opacity = fade_in * left;
+        // Points to where it goes
+        const vec2 direction =
+            (mat3(view_proj) * velocity).xy / view_scale() * vec2(1.0, -1.0);
+        p.angle = atan(direction.x, direction.y) * min(length(direction) / speed, 1.0);
+        break;
+    }
+    case look_glow:
+        p.position += wander * 4.0;
+        // Twinkles
+        p.opacity = fade_in * left * (0.7 + 0.3 * sin(age * random(8.0, 20.0) + p.angle));
+        break;
+    case look_bubble:
+        p.opacity = fade_in * smoothstep(0.0, 0.1, left);
+        // Wobbles
+        p.size *= 1.0 + 0.05 * sin(age * 9.0 + p.angle);
+        p.angle = 0.0;
+        break;
+    }
+
+    depth = (view_proj * vec4(p.position, 1.0)).w;
+    // Don't let it fill the screen
+    p.opacity *= smoothstep(0.5, 2.0, (depth - near_plane) / p.size);
+    return p.opacity > 0.002 && is_in_view(p.position, p.size * sqrt(2.0));
+}
+
+void main()
+{
+    const uint slot = gl_GlobalInvocationID.x;
+    particle p;
+    float depth;
+    if (simulate(slot, p, depth)) {
+        particles[slot] = p;
+        order[slot] = uvec2(floatBitsToUint(depth), slot);
+        atomicAdd(vertex_count, 6);
+    } else {
+        order[slot] = uvec2(0, slot);
+    }
+}

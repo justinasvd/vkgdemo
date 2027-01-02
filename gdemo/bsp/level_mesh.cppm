@@ -60,6 +60,7 @@ export struct level_mesh {
         std::uint32_t index_count = 0;
         glm::vec3 center{}; // Of the face while its model is at rest, for the translucent ones
         std::optional<std::uint32_t> mirror; // Index of the mirror that the face belongs to
+        bool see_through = false; // As opposed to one that is solid apart from holes
     };
 
     /// @brief Mirror faces that share a reflection, because they lie in the same plane.
@@ -520,6 +521,7 @@ export [[nodiscard]] level_mesh build_level_mesh(const bsp::file& file)
                 .center = center / static_cast<float>(fc.n_verts),
                 .mirror = is_mirror ? std::optional{use_mirror(mesh.mirrors, file, fc, model)}
                                     : std::nullopt,
+                .see_through = mesh.vertices.back().color[3] != 255,
             });
         }
         for (std::uint32_t i = 2; std::cmp_less(i, fc.n_verts); ++i) {

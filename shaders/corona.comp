@@ -1,0 +1,60 @@
+// SPDX-FileCopyrightText: 2027 Justinas V. Daugmaudis
+// SPDX-License-Identifier: BSL-1.0
+
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "frame.glsl"
+#include "corona.glsl"
+
+// Finds out how much of each light can be seen, and fades its corona in or out.
+
+layout(local_size_x = 64) in;
+
+layout(set = 0, binding = 2, std430) buffer corona_visibility
+{
+    float visibility[]; // Carries over from one frame to the next
+};
+layout(set = 0, binding = 3) uniform sampler2D depth;
+
+// The light is a small disc that faces the camera, so that it can be hidden in part
+float visible_share(vec3 position)
+{
+    const float light_radius = 4.0;
+    // Lights sit in their lamps, which shouldn't hide them
+    const float lamp_depth = 12.0;
+
+    const vec4 center = view_proj * vec4(position, 1.0);
+    if (center.w < near_plane || dot(clip_plane, vec4(position, 1.0)) < 0.0) {
+        return 0.0;
+    }
+    const vec2 size = vec2(textureSize(depth, 0));
+    const vec2 pixel = (center.xy / center.w * 0.5 + 0.5) * size;
+    const float radius = clamp(light_radius * view_scale().y / center.w * 0.5 * size.y, 1.0, 64.0);
+
+    const int samples = 16;
+    int visible = 0;
+    for (int i = 0; i != samples; ++i) {
+        // Spread evenly by the golden angle
+        const float angle = float(i) * 2.39996323;
+        const vec2 p = pixel + sqrt((float(i) + 0.5) / float(samples)) * radius *
+                                   vec2(cos(angle), sin(angle));
+        if (all(greaterThanEqual(p, vec2(0.0))) && all(lessThan(p, size)) &&
+            view_depth(texelFetch(depth, ivec2(p), 0).r) > center.w - lamp_depth) {
+            ++visible;
+        }
+    }
+    return float(visible) / float(samples);
+}
+
+void main()
+{
+    const uint i = gl_GlobalInvocationID.x;
+    if (i >= coronas.length()) {
+        return;
+    }
+    const corona c = coronas[i];
+    const float target =
+        distance(c.position, eye.xyz) < c.max_visible_distance ? visible_share(c.position) : 0.0;
+    const float step = time_step / max(c.fade_time, 0.001);
+    visibility[i] += clamp(target - visibility[i], -step, step);
+}

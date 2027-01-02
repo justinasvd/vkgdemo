@@ -74,6 +74,7 @@ struct physical_buffer {
     std::optional<gpu_memory_buffer> buffer;
     vk::DeviceSize capacity = 0;
     access_state state;
+    bool needs_zeros = false;
 };
 
 /// @brief The Vulkan side of an image_resource: an image owned by the graph, or a stand-in for the
@@ -138,6 +139,13 @@ struct stage_descriptors {
     std::vector<vk::DescriptorSet> materials;           // Alternatives for set 1
 };
 
+/// @brief The Vulkan side of a compute_stage.
+export struct compute_pass {
+    stage_descriptors descriptors;
+    vk::raii::PipelineLayout layout;
+    vk::raii::Pipeline pipe;
+};
+
 /// @brief The Vulkan side of a graphics_stage.
 export struct graphics_pass {
     stage_descriptors descriptors;
@@ -191,6 +199,14 @@ public:
                                         format, offset);
     }
 
+    /// @brief Makes room for `count` elements that stages write. They start out as zeros.
+    template <typename T> void reserve(std::size_t count) noexcept
+    {
+        static_assert(sizeof(T) % 4 == 0); // What vkCmdFillBuffer asks for
+        reserved_size_ = count * sizeof(T);
+        element_size_ = sizeof(T);
+    }
+
     /// @brief Uploads `data` when the next frame is recorded. Until then it must stay valid.
     void schedule_upload(std::span<const std::byte> data) noexcept
     {
@@ -203,15 +219,25 @@ public:
         element_size_ = sizeof(T);
     }
 
+    /// @brief Uploads `data` whenever a frame is recorded, for what stages change but have to find
+    /// as new. It must stay valid.
+    template <typename T> void upload_every_frame(std::span<const T> data) noexcept
+    {
+        schedule_upload(data);
+        repeats_upload_ = true;
+    }
+
 private:
     friend class render_graph;
 
     std::vector<vk::VertexInputAttributeDescription> vertex_attributes_;
 
     std::span<const std::byte> pending_upload_data_;
+    std::size_t reserved_size_ = 0;
     std::uint32_t element_size_ = 0;
 
     vk::BufferUsageFlags usage_;
+    bool repeats_upload_ = false;
 };
 
 export class image_resource : public render_resource
@@ -328,9 +354,6 @@ export class render_graph;
 /// @details It holds an index and not a pointer, so that it survives reallocation of the nodes.
 /// Only the graph can create one, and has to outlive it.
 template <typename T> struct node_handle {
-    node_handle(const node_handle&) = delete;
-    node_handle& operator=(const node_handle&) = delete;
-
     T* operator->() { return ptr(); }
     const T* operator->() const { return ptr(); }
 
@@ -363,7 +386,8 @@ private:
 template <typename T> class resource_version
 {
 public:
-    /// @brief What the resource holds before any stage has written it.
+    /// @brief What the resource holds before any stage has written it. In a buffer, that is what
+    /// was uploaded, or else what the previous frame has left there.
     resource_version(const node_handle<T>& res) noexcept // NOLINT(google-explicit-constructor)
         : index_(static_cast<std::uint32_t>(res.index()))
     {
@@ -385,6 +409,7 @@ private:
 };
 
 export using image_version = resource_version<image_resource>;
+export using buffer_version = resource_version<buffer_resource>;
 
 /// @brief What a stage finds in an image that it is about to write.
 export enum class load_op {
@@ -408,13 +433,18 @@ protected:
         auto operator<=>(const resource_ref&) const = default;
     };
 
-    struct image_write {
+    struct resource_write {
         resource_ref target; // The version that gets replaced by the next one
         load_op load;
     };
 
-    std::vector<image_write> writes_;
+    std::vector<resource_write> writes_;
     std::vector<resource_ref> reads_;
+
+    std::unordered_map<std::size_t, std::uint32_t> buffer_bindings_;
+    std::vector<std::pair<std::size_t, std::uint32_t>> texture_bindings_;
+    std::vector<std::pair<std::size_t, std::uint32_t>> image_bindings_;
+    std::vector<std::size_t> materials_;
 
     std::vector<vk::PushConstantRange> push_constant_ranges_;
 
@@ -422,20 +452,31 @@ protected:
 
     std::string timed_as_;
 
-    using named_resource::named_resource;
+    vk::ShaderStageFlags shader_stages_; // That can see the resources
 
-public:
-    /// @brief Declares that this stage writes an image, after all that use `target`.
-    /// @return The version for the stages that come after this one. Each version can be written
-    /// once, because the next one takes its place in memory.
-    image_version write(const image_version& target, load_op load)
+    render_stage(std::string_view name, vk::ShaderStageFlags shader_stages)
+        : named_resource(name)
+        , shader_stages_(shader_stages)
+    {
+    }
+
+    template <typename T>
+    resource_version<T> add_write(const resource_version<T>& target, load_op load)
     {
         writes_.emplace_back(
-            resource_ref{node_handle<image_resource>::kind(), target.index(), target.number()},
-            load);
+            resource_ref{node_handle<T>::kind(), target.index(), target.number()}, load);
         return target.next();
     }
 
+    [[nodiscard]] vk::raii::PipelineLayout build_pipeline_layout(
+        const device& dev, std::span<const vk::raii::DescriptorSetLayout> set_layouts) const;
+    [[nodiscard]] stage_descriptors build_descriptors(
+        const device& dev, std::span<const buffer_resource> buffers,
+        std::span<const physical_buffer> physical_buffers,
+        std::span<const physical_texture> physical_textures, std::span<const image_resource> images,
+        std::span<const physical_image> physical_images) const;
+
+public:
     /// @brief Declares that this stage reads `res`, before it is written again.
     template <typename T> void read(const resource_version<T>& res)
         requires std::derived_from<T, render_resource>
@@ -450,65 +491,9 @@ public:
         read(resource_version<T>{res});
     }
 
-    /// @brief Makes `range` available to the shaders. Each call needs stage flags of its own.
-    void add_push_constant_range(const vk::PushConstantRange& range)
-    {
-        push_constant_ranges_.push_back(range);
-    }
-
-    /// @brief Leaves this stage out of the frames for which `fn` returns false.
-    /// @details The images it would have written keep what they hold, which is nothing in
-    /// particular if no stage has written them yet. Its place in the order stays the same.
-    void set_condition(std::function<bool()> fn) { condition_ = std::move(fn); }
-
-    /// @brief Replaces the name in render_graph::stage_times(), for stages that are parts of one
-    /// effect.
-    void time_as(std::string name) { timed_as_ = std::move(name); }
-};
-
-export class graphics_stage : public render_stage
-{
-public:
-    enum class options : std::uint32_t {
-        none = 0,
-        depth_test = 1 << 0,
-        depth_write = 1 << 1,
-    };
-
-    using render_stage::render_stage;
-
-    using runtime_type = graphics_pass;
-
-    [[nodiscard]] bool has_option(options opt) const noexcept;
-
-    void set_options(options opts) noexcept;
-    void clear_options(options opts) noexcept;
-
-    /// @brief How the fragment shader output is combined with what is already there.
-    void set_blend_attachment(const vk::PipelineColorBlendAttachmentState& blend)
-    {
-        blend_attachment_ = blend;
-    }
-
-    /// @brief The color for load_op::clear.
-    void set_clear_color(const std::array<float, 4>& color) noexcept { clear_color_ = color; }
-
-    /// @brief Sets a function that records the draw commands of this stage.
-    /// @details It is called while rendering to the images that the stage writes, with the pipeline
-    /// and the vertex and index buffers bound. The scissor covers the images, and may be reduced.
-    void set_on_record(
-        std::function<void(const graphics_pass&, const vk::raii::CommandBuffer&)> fn)
-    {
-        on_record_ = std::move(fn);
-    }
-
-    /// @brief Sets a function that creates what on_record needs beyond the pipeline of the graph.
-    /// @details It is called whenever the formats of the images may have changed, while the device
-    /// is idle.
-    void set_on_create(std::function<void(const graphics_pass&)> fn) { on_create_ = std::move(fn); }
-
     /// @brief Makes `buffer` available to the shaders as `binding`.
-    /// @details For uniform and storage buffers, `binding` is in descriptor set 0.
+    /// @details For uniform and storage buffers, `binding` is in descriptor set 0. The stage also
+    /// has to declare that it reads or writes the buffer.
     void bind_buffer(const node_handle<buffer_resource>& buffer, std::uint32_t binding)
     {
         buffer_bindings_.emplace(buffer.index(), binding);
@@ -530,6 +515,115 @@ public:
         read(img);
         image_bindings_.emplace_back(img.index(), binding);
     }
+
+    /// @brief Makes `range` available to the shaders. Each call needs stage flags of its own.
+    void add_push_constant_range(const vk::PushConstantRange& range)
+    {
+        push_constant_ranges_.push_back(range);
+    }
+
+    /// @brief Leaves this stage out of the frames for which `fn` returns false.
+    /// @details What it would have written keeps what it holds, which is nothing in particular for
+    /// an image that no stage has written yet. Its place in the order stays the same.
+    void set_condition(std::function<bool()> fn) { condition_ = std::move(fn); }
+
+    /// @brief Replaces the name in render_graph::stage_times(), for stages that are parts of one
+    /// effect.
+    void time_as(std::string name) { timed_as_ = std::move(name); }
+};
+
+/// @brief Runs a compute shader, which fills buffers.
+export class compute_stage : public render_stage
+{
+public:
+    using runtime_type = compute_pass;
+
+    explicit compute_stage(std::string_view name)
+        : render_stage(name, vk::ShaderStageFlagBits::eCompute)
+    {
+    }
+
+    /// @brief Declares that this stage changes a storage buffer, after all that use `target`. It
+    /// may read it as well.
+    /// @return The version for the stages that come after this one. Each version can be written
+    /// once, because the next one takes its place in memory.
+    buffer_version write(const buffer_version& target) { return add_write(target, load_op::load); }
+
+    /// @note `sh` must stay where it is for as long as the graph may be rebuilt.
+    void set_shader(const shader& sh) noexcept
+    {
+        assert(sh.type() == vk::ShaderStageFlagBits::eCompute);
+        shader_ = &sh;
+    }
+
+    /// @brief Sets a function that records the dispatches of this stage.
+    /// @details It is called with the pipeline bound. Dispatches that depend on each other need
+    /// barriers of their own.
+    void set_on_record(std::function<void(const compute_pass&, const vk::raii::CommandBuffer&)> fn)
+    {
+        on_record_ = std::move(fn);
+    }
+
+private:
+    friend class render_graph;
+
+    const shader* shader_ = nullptr;
+    std::function<void(const compute_pass&, const vk::raii::CommandBuffer&)> on_record_;
+};
+
+export class graphics_stage : public render_stage
+{
+public:
+    enum class options : std::uint32_t {
+        none = 0,
+        depth_test = 1 << 0,
+        depth_write = 1 << 1,
+    };
+
+    using runtime_type = graphics_pass;
+
+    explicit graphics_stage(std::string_view name)
+        : render_stage(name,
+                       vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment)
+    {
+    }
+
+    /// @brief Declares that this stage writes an image, after all that use `target`.
+    /// @return The version for the stages that come after this one. Each version can be written
+    /// once, because the next one takes its place in memory.
+    image_version write(const image_version& target, load_op load)
+    {
+        return add_write(target, load);
+    }
+
+    [[nodiscard]] bool has_option(options opt) const noexcept;
+
+    void set_options(options opts) noexcept;
+    void clear_options(options opts) noexcept;
+
+    /// @brief How the fragment shader output is combined with what is already there.
+    void set_blend_attachment(const vk::PipelineColorBlendAttachmentState& blend)
+    {
+        blend_attachment_ = blend;
+    }
+
+    /// @brief The color for load_op::clear.
+    void set_clear_color(const std::array<float, 4>& color) noexcept { clear_color_ = color; }
+
+    /// @brief Sets a function that records the draw commands of this stage.
+    /// @details It is called while rendering to the images that the stage writes, with the pipeline
+    /// and the vertex and index buffers bound. The scissor covers the images, and may be reduced.
+    /// Depth is written according to the options, which may be overridden as well.
+    void set_on_record(
+        std::function<void(const graphics_pass&, const vk::raii::CommandBuffer&)> fn)
+    {
+        on_record_ = std::move(fn);
+    }
+
+    /// @brief Sets a function that creates what on_record needs beyond the pipeline of the graph.
+    /// @details It is called whenever the formats of the images may have changed, while the device
+    /// is idle.
+    void set_on_create(std::function<void(const graphics_pass&)> fn) { on_create_ = std::move(fn); }
 
     /// @brief Adds `tex` to the textures that draw calls can choose from. Implies read().
     /// @details They take turns at binding 0 of descriptor set 1, which demands a lot less of the
@@ -554,13 +648,6 @@ public:
                               sh.entry_point().c_str());
     }
 
-    [[nodiscard]] vk::raii::PipelineLayout build_pipeline_layout(
-        const device& dev, std::span<const vk::raii::DescriptorSetLayout> set_layouts) const;
-    [[nodiscard]] stage_descriptors build_descriptors(
-        const device& dev, std::span<const buffer_resource> buffers,
-        std::span<const physical_buffer> physical_buffers,
-        std::span<const physical_texture> physical_textures, std::span<const image_resource> images,
-        std::span<const physical_image> physical_images) const;
     [[nodiscard]] vk::raii::Pipeline build_graphics_pipeline(
         const device& dev, std::span<const buffer_resource> res, vk::Extent2D extent,
         vk::PipelineLayout layout, const attachment_formats& formats) const;
@@ -574,10 +661,6 @@ public:
 private:
     friend class render_graph;
 
-    std::unordered_map<std::size_t, std::uint32_t> buffer_bindings_;
-    std::vector<std::pair<std::size_t, std::uint32_t>> texture_bindings_;
-    std::vector<std::pair<std::size_t, std::uint32_t>> image_bindings_;
-    std::vector<std::size_t> materials_;
     std::vector<vk::PipelineShaderStageCreateInfo> shaders_;
     vk::PipelineColorBlendAttachmentState blend_attachment_;
     std::array<float, 4> clear_color_{0.0f, 0.0f, 0.0f, 1.0f};
@@ -620,7 +703,7 @@ void graphics_stage::clear_options(options opts) noexcept
     options_ = static_cast<options>(std::to_underlying(options_) & ~std::to_underlying(opts));
 }
 
-vk::raii::PipelineLayout graphics_stage::build_pipeline_layout(
+vk::raii::PipelineLayout render_stage::build_pipeline_layout(
     const device& dev, std::span<const vk::raii::DescriptorSetLayout> set_layouts) const
 {
     const auto handles = set_layouts |
@@ -640,15 +723,12 @@ vk::raii::PipelineLayout graphics_stage::build_pipeline_layout(
 static constexpr vk::BufferUsageFlags descriptor_buffer_usage =
     vk::BufferUsageFlagBits::eUniformBuffer | vk::BufferUsageFlagBits::eStorageBuffer;
 
-stage_descriptors graphics_stage::build_descriptors(
+stage_descriptors render_stage::build_descriptors(
     const device& dev, std::span<const buffer_resource> buffers,
     std::span<const physical_buffer> physical_buffers,
     std::span<const physical_texture> physical_textures, std::span<const image_resource> images,
     std::span<const physical_image> physical_images) const
 {
-    static constexpr vk::ShaderStageFlags shader_stages =
-        vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment;
-
     const auto image_info = [&](std::size_t index) {
         const physical_texture& tex = physical_textures[index];
         return vk::DescriptorImageInfo{*tex.sampler, tex.image.view(),
@@ -667,7 +747,7 @@ stage_descriptors graphics_stage::build_descriptors(
     const auto add_binding = [&](std::uint32_t binding, vk::DescriptorType type,
                                  const vk::DescriptorImageInfo* image,
                                  const vk::DescriptorBufferInfo* buffer) {
-        bindings.emplace_back(binding, type, 1, shader_stages);
+        bindings.emplace_back(binding, type, 1, shader_stages_);
         writes.emplace_back(nullptr, binding, 0, 1, type, image, buffer);
         ++type_counts[type];
     };
@@ -676,16 +756,18 @@ stage_descriptors graphics_stage::build_descriptors(
         if (!(buf.usage() & descriptor_buffer_usage)) {
             continue;
         }
-        if (!std::ranges::contains(reads_,
-                                   resource_ref{node_handle<buffer_resource>::kind(),
-                                                static_cast<std::uint32_t>(index)})) {
+        const auto is_buf = [index](const resource_ref& r) {
+            return r.kind == node_handle<buffer_resource>::kind() && r.index == index;
+        };
+        if (std::ranges::none_of(reads_, is_buf) &&
+            std::ranges::none_of(writes_, is_buf, &resource_write::target)) {
             throw std::logic_error{std::format("Stage '{}' binds buffer '{}', but isn't declared "
-                                               "to read it",
+                                               "to read or write it",
                                                name(), buf.name())};
         }
         if (!physical_buffers[index].buffer) {
-            throw std::logic_error{std::format("Buffer '{}' has no size; schedule its data before "
-                                               "compiling the graph",
+            throw std::logic_error{std::format("Buffer '{}' has no size; reserve it or schedule "
+                                               "its data before compiling the graph",
                                                buf.name())};
         }
         add_binding(binding,
@@ -725,7 +807,7 @@ stage_descriptors graphics_stage::build_descriptors(
         name()));
     if (!materials_.empty()) {
         const vk::DescriptorSetLayoutBinding binding{0, vk::DescriptorType::eCombinedImageSampler,
-                                                     1, shader_stages};
+                                                     1, shader_stages_};
         res.layouts.push_back(dev.named(dev.handle().createDescriptorSetLayout(
                                             vk::DescriptorSetLayoutCreateInfo{{}, 1, &binding}),
                                         name()));
@@ -805,7 +887,6 @@ vk::raii::Pipeline graphics_stage::build_graphics_pipeline(
                                     blend_attachment_, extent, layout, formats,
                                     {
                                         .depth_test = has_option(options::depth_test),
-                                        .depth_write = has_option(options::depth_write),
                                         .front_face = front_face_,
                                     },
                                     name());
@@ -827,7 +908,7 @@ vk::raii::Pipeline graphics_stage::build_graphics_pipeline(
 vk::Extent2D graphics_stage::output_extent(std::span<const physical_image> images) const
 {
     std::optional<vk::Extent2D> res;
-    for (const image_write& write : writes_) {
+    for (const resource_write& write : writes_) {
         const vk::Extent2D extent = images[write.target.index].extent();
         if (res.value_or(extent) != extent) {
             throw std::logic_error{
@@ -845,7 +926,7 @@ attachment_formats graphics_stage::output_formats(std::span<const image_resource
 {
     attachment_formats formats;
     bool has_depth = false;
-    for (const image_write& write : writes_) {
+    for (const resource_write& write : writes_) {
         const image_resource& img = res[write.target.index];
         if (!(img.usage() & vk::ImageUsageFlagBits::eDepthStencilAttachment)) {
             formats.color.push_back(img.format());
@@ -922,8 +1003,26 @@ private:
     std::vector<vk::ImageMemoryBarrier2> images_;
 };
 
+/// @brief Where the shaders of a stage run.
+[[nodiscard]] static constexpr vk::PipelineStageFlags2 pipeline_stages(
+    vk::ShaderStageFlags shaders) noexcept
+{
+    vk::PipelineStageFlags2 stages;
+    if (shaders & vk::ShaderStageFlagBits::eVertex) {
+        stages |= vk::PipelineStageFlagBits2::eVertexShader;
+    }
+    if (shaders & vk::ShaderStageFlagBits::eFragment) {
+        stages |= vk::PipelineStageFlagBits2::eFragmentShader;
+    }
+    if (shaders & vk::ShaderStageFlagBits::eCompute) {
+        stages |= vk::PipelineStageFlagBits2::eComputeShader;
+    }
+    return stages;
+}
+
 /// @brief How a stage reads a buffer.
-[[nodiscard]] static access_state read_state(vk::BufferUsageFlags usage) noexcept
+[[nodiscard]] static access_state read_state(vk::BufferUsageFlags usage,
+                                             vk::ShaderStageFlags shaders) noexcept
 {
     access_state state;
     if (usage & vk::BufferUsageFlagBits::eVertexBuffer) {
@@ -935,24 +1034,26 @@ private:
         state.access |= vk::AccessFlagBits2::eIndexRead;
     }
     if (usage & vk::BufferUsageFlagBits::eUniformBuffer) {
-        state.stages |= vk::PipelineStageFlagBits2::eVertexShader |
-                        vk::PipelineStageFlagBits2::eFragmentShader;
+        state.stages |= pipeline_stages(shaders);
         state.access |= vk::AccessFlagBits2::eUniformRead;
     }
     if (usage & vk::BufferUsageFlagBits::eStorageBuffer) {
-        state.stages |= vk::PipelineStageFlagBits2::eVertexShader |
-                        vk::PipelineStageFlagBits2::eFragmentShader;
+        state.stages |= pipeline_stages(shaders);
         state.access |= vk::AccessFlagBits2::eShaderRead;
+    }
+    if (usage & vk::BufferUsageFlagBits::eIndirectBuffer) {
+        state.stages |= vk::PipelineStageFlagBits2::eDrawIndirect;
+        state.access |= vk::AccessFlagBits2::eIndirectCommandRead;
     }
     return state;
 }
 
 /// @brief How a stage reads an image.
-static constexpr access_state sampled_state{
-    vk::PipelineStageFlagBits2::eVertexShader | vk::PipelineStageFlagBits2::eFragmentShader,
-    vk::AccessFlagBits2::eShaderRead,
-    vk::ImageLayout::eShaderReadOnlyOptimal,
-};
+[[nodiscard]] static constexpr access_state sampled_state(vk::ShaderStageFlags shaders) noexcept
+{
+    return {pipeline_stages(shaders), vk::AccessFlagBits2::eShaderRead,
+            vk::ImageLayout::eShaderReadOnlyOptimal};
+}
 
 /// @brief How a stage writes an image.
 [[nodiscard]] static access_state attachment_state(vk::ImageUsageFlags usage) noexcept
@@ -1015,7 +1116,7 @@ export class [[nodiscard("render_graph must be kept alive while rendering frames
 private:
     // Each type must map to a unique runtime_type
     using node_types_t = type_list_t<image_resource, buffer_resource, texture_resource,
-                                     graphics_stage>;
+                                     graphics_stage, compute_stage>;
 
     // One type parameter only, which leaves room for a custom allocator
     template <typename T> using storage_t = std::vector<T>;
@@ -1051,7 +1152,7 @@ public:
     void compile(const device& dev, const swapchain& swapch)
     {
         // Goes first, because nothing else makes sense if the graph is malformed
-        order_ = topological_sort(nodes<graphics_stage>(), nodes<image_resource>());
+        order_ = topological_sort();
         instantiate(dev, swapch);
     }
 
@@ -1073,6 +1174,14 @@ public:
     /// @param frame After wait(), and before its next recording
     /// @return Nothing if nothing has been rendered yet, or if the GPU can't tell the time
     [[nodiscard]] std::vector<stage_time> stage_times(const frame_context& frame) const;
+
+    /// @brief The Vulkan side of a buffer, for commands that take one, such as indirect draws.
+    /// @details Only for use while recording a stage that reads `buf`, because an upload may
+    /// replace the buffer.
+    [[nodiscard]] vk::Buffer buffer(const buffer_version& buf) const
+    {
+        return std::get<runtime_storage_t<buffer_resource>>(runtime_)[buf.index()].buffer->handle();
+    }
 
 private:
     template <typename T> using runtime_storage_t = storage_t<typename T::runtime_type>;
@@ -1096,22 +1205,29 @@ private:
         return res;
     }
 
-    /// @brief Sorts the stages with Kahn's algorithm.
-    /// @param images For messages
-    /// @return Stage indices in execution order. The stages stay put, as handles refer to them by
-    /// index.
-    [[nodiscard]] static storage_t<std::size_t> topological_sort(
-        const storage_t<graphics_stage>& stages, const storage_t<image_resource>& images);
+    /// @brief All the stages: first the graphics stages by their index, then the compute stages.
+    [[nodiscard]] storage_t<const render_stage*> stages() const;
 
-    /// @brief Creates a buffer for the data that is scheduled.
+    /// @brief Sorts the stages with Kahn's algorithm.
+    /// @return Indices into stages() in execution order. The stages stay put, as handles refer to
+    /// them by index.
+    [[nodiscard]] storage_t<std::size_t> topological_sort() const;
+
+    /// @brief Creates a buffer for the data that is scheduled, or that stages write.
     static void allocate_buffer(const device& dev, const buffer_resource& buf,
                                 physical_buffer& physical);
 
     /// @brief Records the copies for all the data that is scheduled.
     void upload(const device& dev, frame_context& frame);
 
-    void record_stage(std::size_t index, std::uint32_t image_index,
-                      const vk::raii::CommandBuffer& cmd_buf);
+    /// @brief Moves everything that a stage reads from its last state to the one required.
+    void add_read_barriers(const render_stage& stage, std::uint32_t image_index,
+                           barrier_batch& barriers);
+
+    void record_graphics_stage(std::size_t index, std::uint32_t image_index,
+                               const vk::raii::CommandBuffer& cmd_buf);
+    void record_compute_stage(std::size_t index, std::uint32_t image_index,
+                              const vk::raii::CommandBuffer& cmd_buf);
 
     void instantiate(const device& dev, const swapchain& swapch);
 
@@ -1119,7 +1235,7 @@ private:
     storage_tuple_t<storage_t, node_types_t> nodes_;
     storage_tuple_t<storage_t, runtime_type_list_t<node_types_t>> runtime_;
 
-    // Stage indices in execution order
+    // Indices into stages() in execution order
     storage_t<std::size_t> order_;
 };
 
@@ -1133,29 +1249,40 @@ template <typename T> inline T& node_handle<T>::get() const
     return ref_->at(*this);
 }
 
-auto render_graph::topological_sort(const storage_t<graphics_stage>& stages,
-                                    const storage_t<image_resource>& images)
-    -> storage_t<std::size_t>
+auto render_graph::stages() const -> storage_t<const render_stage*>
+{
+    storage_t<const render_stage*> res;
+    static constexpr auto address = [](const auto& stage) { return &stage; };
+    res.append_range(nodes<graphics_stage>() | std::views::transform(address));
+    res.append_range(nodes<compute_stage>() | std::views::transform(address));
+    return res;
+}
+
+auto render_graph::topological_sort() const -> storage_t<std::size_t>
 {
     using resource_ref = render_stage::resource_ref;
 
     using stage_indices = storage_t<std::size_t>;
 
-    // Only images are written by stages. Buffers and textures are filled by schedule_upload().
-    const auto image_name = [&images](const resource_ref& r) -> const std::string& {
-        return images[r.index].name();
+    const storage_t<const render_stage*> stages = this->stages();
+
+    // Only images and buffers are written by stages. Textures are filled by schedule_upload().
+    const auto resource_name = [this](const resource_ref& r) {
+        return r.kind == type_index<image_resource>()
+                   ? std::format("image '{}'", nodes<image_resource>()[r.index].name())
+                   : std::format("buffer '{}'", nodes<buffer_resource>()[r.index].name());
     };
 
     // The stage that replaces each version
     std::map<resource_ref, std::size_t> writers;
     for (std::size_t s = 0; s != stages.size(); ++s) {
-        for (const auto& [target, load] : stages[s].writes_) {
+        for (const auto& [target, load] : stages[s]->writes_) {
             const auto [it, inserted] = writers.try_emplace(target, s);
             if (!inserted) {
                 throw std::logic_error{std::format(
-                    "Stages '{}' and '{}' write the same version of image '{}'. One of them has to "
+                    "Stages '{}' and '{}' write the same version of {}. One of them has to "
                     "write the version that the other one returns.",
-                    stages[it->second].name(), stages[s].name(), image_name(target))};
+                    stages[it->second]->name(), stages[s]->name(), resource_name(target))};
             }
         }
     }
@@ -1165,8 +1292,8 @@ auto render_graph::topological_sort(const storage_t<graphics_stage>& stages,
     stage_indices indegree(stages.size(), 0);
     const auto add_edge = [&](std::size_t from, std::size_t to, const resource_ref& r) {
         if (from == to) {
-            throw std::logic_error{std::format("Stage '{}' uses image '{}' more than once",
-                                               stages[from].name(), image_name(r))};
+            throw std::logic_error{std::format("Stage '{}' uses {} more than once",
+                                               stages[from]->name(), resource_name(r))};
         }
         edges[from].push_back(to);
         ++indegree[to];
@@ -1175,30 +1302,30 @@ auto render_graph::topological_sort(const storage_t<graphics_stage>& stages,
     const auto add_producer = [&](std::size_t s, const resource_ref& r) {
         const auto it = writers.find({r.kind, r.index, r.version - 1});
         if (it == writers.end()) {
-            throw std::logic_error{std::format("Stage '{}' uses an image version that no stage of "
+            throw std::logic_error{std::format("Stage '{}' uses a version of {} that no stage of "
                                                "this graph has returned",
-                                               stages[s].name())};
+                                               stages[s]->name(), resource_name(r))};
         }
         add_edge(it->second, s, r);
     };
 
     for (std::size_t s = 0; s != stages.size(); ++s) {
-        for (const auto& [target, load] : stages[s].writes_) {
+        for (const auto& [target, load] : stages[s]->writes_) {
             if (target.version != 0) {
                 add_producer(s, target);
-            } else if (load == load_op::load) {
-                throw std::logic_error{std::format("Stage '{}' loads image '{}', which nothing has "
+            } else if (load == load_op::load && target.kind == type_index<image_resource>()) {
+                throw std::logic_error{std::format("Stage '{}' loads {}, which nothing has "
                                                    "written yet",
-                                                   stages[s].name(), image_name(target))};
+                                                   stages[s]->name(), resource_name(target))};
             }
         }
-        for (const resource_ref& r : stages[s].reads_) {
+        for (const resource_ref& r : stages[s]->reads_) {
             if (r.version != 0) {
                 add_producer(s, r);
             } else if (r.kind == type_index<image_resource>()) {
-                throw std::logic_error{std::format("Stage '{}' reads image '{}', which nothing has "
+                throw std::logic_error{std::format("Stage '{}' reads {}, which nothing has "
                                                    "written yet",
-                                                   stages[s].name(), image_name(r))};
+                                                   stages[s]->name(), resource_name(r))};
             }
             // The next version overwrites this one, so it has to wait for the readers
             if (const auto it = writers.find(r); it != writers.end()) {
@@ -1238,7 +1365,7 @@ auto render_graph::topological_sort(const storage_t<graphics_stage>& stages,
         auto unsortable =
             std::views::iota(std::size_t{}, stages.size()) |
             std::views::filter([&in_order](std::size_t n) { return !in_order[n]; }) |
-            std::views::transform([&stages](std::size_t n) { return stages[n].name(); });
+            std::views::transform([&stages](std::size_t n) { return stages[n]->name(); });
 
         throw std::logic_error{
             std::format("Cycle detected in render graph; remaining stages: {}", unsortable)};
@@ -1248,7 +1375,7 @@ auto render_graph::topological_sort(const storage_t<graphics_stage>& stages,
 
     spdlog::trace("Final stage order:");
     for (std::size_t i : order) {
-        spdlog::trace("  - {}", stages[i].name());
+        spdlog::trace("  - {}", stages[i]->name());
     }
     return order;
 }
@@ -1265,7 +1392,7 @@ void render_graph::instantiate(const device& dev, const swapchain& swapch)
     auto& buffers = reset_runtime<buffer_resource>();
     buffers.resize(nodes<buffer_resource>().size());
     for (auto&& [buf, physical] : std::views::zip(nodes<buffer_resource>(), buffers)) {
-        if (buf.has_pending_upload()) {
+        if (buf.has_pending_upload() || buf.reserved_size_ != 0) {
             allocate_buffer(dev, buf, physical);
         }
     }
@@ -1378,12 +1505,26 @@ void render_graph::rebuild_swapchain_targets(const device& dev, const swapchain&
             stage.on_create_(pass);
         }
     }
+
+    auto& compute_passes = reset_runtime<compute_stage>();
+    for (const compute_stage& stage : nodes<compute_stage>()) {
+        if (stage.shader_ == nullptr) {
+            throw std::logic_error{std::format("Stage '{}' has no shader", stage.name())};
+        }
+        auto descriptors =
+            stage.build_descriptors(dev, nodes<buffer_resource>(), runtime<buffer_resource>(),
+                                    runtime<texture_resource>(), nodes<image_resource>(), images);
+        auto layout = stage.build_pipeline_layout(dev, descriptors.layouts);
+        auto pipe = create_compute_pipeline(dev, *stage.shader_, *layout, stage.name());
+        compute_passes.emplace_back(std::move(descriptors), std::move(layout), std::move(pipe));
+    }
 }
 
 void render_graph::allocate_buffer(const device& dev, const buffer_resource& buf,
                                    physical_buffer& physical)
 {
-    physical.capacity = buf.data().size();
+    physical.capacity = std::max(buf.data().size(), buf.reserved_size_);
+    physical.needs_zeros = buf.reserved_size_ != 0;
     physical.buffer.emplace(dev.allocator(), physical.capacity,
                             buf.usage() | vk::BufferUsageFlagBits::eTransferDst,
                             memory_domain::device, buf.name());
@@ -1405,7 +1546,7 @@ void render_graph::upload(const device& dev, frame_context& frame)
     barrier_batch barriers;
     for (auto&& [buf, physical] :
          std::views::zip(nodes<buffer_resource>(), runtime<buffer_resource>())) {
-        if (!buf.has_pending_upload()) {
+        if (!buf.has_pending_upload() && !physical.needs_zeros) {
             continue;
         }
         if (physical.capacity < buf.data().size()) {
@@ -1432,8 +1573,18 @@ void render_graph::upload(const device& dev, frame_context& frame)
 
     for (auto&& [buf, physical] :
          std::views::zip(nodes<buffer_resource>(), runtime<buffer_resource>())) {
+        if (std::exchange(physical.needs_zeros, false)) {
+            // An upload covers the start of it, if there is one
+            const vk::DeviceSize offset = buf.data().size();
+            if (offset < physical.capacity) {
+                cmd_buf.fillBuffer(physical.buffer->handle(), offset, vk::WholeSize, 0);
+            }
+        }
         if (buf.has_pending_upload()) {
-            const auto data = std::exchange(buf.pending_upload_data_, {});
+            const auto data = buf.data();
+            if (!buf.repeats_upload_) {
+                buf.pending_upload_data_ = {};
+            }
             if (data.size() <= max_inline_update && data.size() % 4 == 0) {
                 // Saves a staging buffer for small data that changes every frame
                 cmd_buf.updateBuffer<std::byte>(physical.buffer->handle(), 0, data);
@@ -1470,14 +1621,9 @@ void render_graph::upload(const device& dev, frame_context& frame)
     }
 }
 
-void render_graph::record_stage(std::size_t index, std::uint32_t image_index,
-                                const vk::raii::CommandBuffer& cmd_buf)
+void render_graph::add_read_barriers(const render_stage& stage, std::uint32_t image_index,
+                                     barrier_batch& barriers)
 {
-    const graphics_stage& stage = nodes<graphics_stage>()[index];
-    const graphics_pass& pass = runtime<graphics_stage>()[index];
-
-    // Move every resource the stage touches from its last state to the one required
-    barrier_batch barriers;
     for (const auto& [kind, i, version] : stage.reads_) {
         if (kind == type_index<buffer_resource>()) {
             const buffer_resource& buf = nodes<buffer_resource>()[i];
@@ -1487,7 +1633,7 @@ void render_graph::record_stage(std::size_t index, std::uint32_t image_index,
                                                    "been uploaded",
                                                    stage.name(), buf.name())};
             }
-            barriers.add(physical.state, read_state(buf.usage()));
+            barriers.add(physical.state, read_state(buf.usage(), stage.shader_stages_));
         } else if (kind == type_index<texture_resource>()) {
             const texture_resource& tex = nodes<texture_resource>()[i];
             physical_texture& physical = runtime<texture_resource>()[i];
@@ -1496,14 +1642,49 @@ void render_graph::record_stage(std::size_t index, std::uint32_t image_index,
                                                    "never been uploaded",
                                                    stage.name(), tex.name())};
             }
-            barriers.add(physical.state, sampled_state, physical.image.image(),
-                         image_aspect(tex.format()));
+            barriers.add(physical.state, sampled_state(stage.shader_stages_),
+                         physical.image.image(), image_aspect(tex.format()));
         } else {
             physical_image& img = runtime<image_resource>()[i];
-            barriers.add(img.state, sampled_state, img.image(image_index),
+            barriers.add(img.state, sampled_state(stage.shader_stages_), img.image(image_index),
                          image_aspect(nodes<image_resource>()[i].format()));
         }
     }
+}
+
+void render_graph::record_compute_stage(std::size_t index, std::uint32_t image_index,
+                                        const vk::raii::CommandBuffer& cmd_buf)
+{
+    const compute_stage& stage = nodes<compute_stage>()[index];
+    const compute_pass& pass = runtime<compute_stage>()[index];
+
+    barrier_batch barriers;
+    add_read_barriers(stage, image_index, barriers);
+    for (const auto& [target, load] : stage.writes_) {
+        barriers.add(runtime<buffer_resource>()[target.index].state,
+                     {vk::PipelineStageFlagBits2::eComputeShader,
+                      vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite});
+    }
+    barriers.record(cmd_buf);
+
+    cmd_buf.bindPipeline(vk::PipelineBindPoint::eCompute, *pass.pipe);
+    if (pass.descriptors.resources) {
+        cmd_buf.bindDescriptorSets(vk::PipelineBindPoint::eCompute, *pass.layout, 0,
+                                   pass.descriptors.resources, {});
+    }
+    if (stage.on_record_) {
+        stage.on_record_(pass, cmd_buf);
+    }
+}
+
+void render_graph::record_graphics_stage(std::size_t index, std::uint32_t image_index,
+                                         const vk::raii::CommandBuffer& cmd_buf)
+{
+    const graphics_stage& stage = nodes<graphics_stage>()[index];
+    const graphics_pass& pass = runtime<graphics_stage>()[index];
+
+    barrier_batch barriers;
+    add_read_barriers(stage, image_index, barriers);
 
     std::vector<vk::RenderingAttachmentInfo> colors;
     std::optional<vk::RenderingAttachmentInfo> depth; // And stencil
@@ -1544,6 +1725,7 @@ void render_graph::record_stage(std::size_t index, std::uint32_t image_index,
     if (*pass.pipe) {
         cmd_buf.bindPipeline(vk::PipelineBindPoint::eGraphics, *pass.pipe);
         cmd_buf.setScissor(0, vk::Rect2D{{}, pass.extent});
+        cmd_buf.setDepthWriteEnable(stage.has_option(graphics_stage::options::depth_write));
     }
     if (pass.descriptors.resources) {
         cmd_buf.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pass.layout, 0,
@@ -1587,10 +1769,16 @@ void render_graph::render(const device& dev, std::uint32_t image_index, frame_co
     }
 
     frame.write_timestamp();
+    const auto all_stages = stages();
+    const std::size_t graphics_count = nodes<graphics_stage>().size();
     for (std::size_t index : order_) {
-        const graphics_stage& stage = nodes<graphics_stage>()[index];
-        if (!stage.condition_ || stage.condition_()) {
-            record_stage(index, image_index, frame.commands());
+        const auto& condition = all_stages[index]->condition_;
+        if (!condition || condition()) {
+            if (index < graphics_count) {
+                record_graphics_stage(index, image_index, frame.commands());
+            } else {
+                record_compute_stage(index - graphics_count, image_index, frame.commands());
+            }
         }
         frame.write_timestamp();
     }
@@ -1611,8 +1799,8 @@ void render_graph::render(const device& dev, std::uint32_t image_index, frame_co
 std::vector<stage_time> render_graph::stage_times(const frame_context& frame) const
 {
     return std::views::zip_transform(
-               [this](std::size_t index, std::chrono::duration<double> time) {
-                   const graphics_stage& stage = nodes<graphics_stage>()[index];
+               [stages = stages()](std::size_t index, std::chrono::duration<double> time) {
+                   const render_stage& stage = *stages[index];
                    return stage_time{stage.timed_as_.empty() ? stage.name() : stage.timed_as_,
                                      time};
                },
