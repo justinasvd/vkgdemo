@@ -20,6 +20,12 @@ namespace gdemo
 /// @brief What particles are supposed to be, which decides how they look and move.
 export enum class particle_look : std::uint32_t { smoke, flame, glow, bubble };
 
+/// @brief What the glare around a light looks like.
+export enum class corona_look : std::uint32_t {
+    lamp, // A small point
+    sun,  // A disc with a wide glow and rays
+};
+
 /// @brief What glows in a level without being a part of its surfaces.
 export struct level_effects {
     /// @brief The glare around a light. Mirrors shaders/corona.glsl, in std430.
@@ -35,9 +41,11 @@ export struct level_effects {
         float min_distance = 0.0f;
         float max_distance = 0.0f;
         float max_visible_distance = 0.0f;
-        std::array<float, 3> padding{};
+        corona_look look = corona_look::lamp;
+        std::array<float, 2> padding{};
     };
-    static_assert(sizeof(corona) == 64 && offsetof(corona, color) == 16);
+    static_assert(sizeof(corona) == 64 && offsetof(corona, color) == 16 &&
+                  offsetof(corona, look) == 52);
 
     /// @brief A source of particles. Mirrors shaders/particles.comp, in std430.
     /// @details One particle leaves in every interval. The properties with a minimum and a maximum
@@ -153,14 +161,26 @@ level_effects::bolt level_effects::bolt::at(std::chrono::duration<float> time) c
 
 using emitter = level_effects::emitter;
 
+[[nodiscard]] static std::string to_lower(std::string_view text)
+{
+    return text | std::views::transform([](char c) {
+               return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+           }) |
+           std::ranges::to<std::string>();
+}
+
+/// @brief Whether something is attached to an actor. The level only has a placeholder for its
+/// position then.
+[[nodiscard]] static bool moves_with_actor(const bsp::entity& ent)
+{
+    return !bsp::value(ent, "AStart").empty();
+}
+
 /// @brief Tells from the name of the bitmap, which isn't a part of the level, what the particles
 /// are supposed to be.
 [[nodiscard]] static particle_look guess_look(std::string_view bitmap)
 {
-    const auto lower = bitmap | std::views::transform([](char c) {
-                           return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
-                       }) |
-                       std::ranges::to<std::string>();
+    const std::string lower = to_lower(bitmap);
     using enum particle_look;
     return lower.contains("smoke")    ? smoke
            : lower.contains("flame")  ? flame
@@ -351,9 +371,8 @@ static void add_emitters(const bsp::file& file, level_effects& effects)
     const auto position = [](const bsp::entity* end) {
         return end != nullptr ? bsp::vec3(*end, "Position") : std::nullopt;
     };
-    // The level only has a placeholder for the position then
-    const auto moves_with_actor = [](const bsp::entity* end) {
-        return end != nullptr && !bsp::value(*end, "AStart").empty();
+    const auto is_on_actor = [](const bsp::entity* end) {
+        return end != nullptr && moves_with_actor(*end);
     };
 
     std::vector<level_effects::bolt> bolts;
@@ -363,7 +382,7 @@ static void add_emitters(const bsp::file& file, level_effects& effects)
         }
         const bsp::entity* const source = find_end(bsp::value(ent, "Source"));
         const bsp::entity* const dest = find_end(bsp::value(ent, "Dest"));
-        if (moves_with_actor(source) || moves_with_actor(dest)) {
+        if (is_on_actor(source) || is_on_actor(dest)) {
             continue; // There are no actors yet
         }
         const auto from = position(source);
@@ -408,6 +427,9 @@ export [[nodiscard]] level_effects build_level_effects(const bsp::file& file)
         const std::string_view type = bsp::value(ent, "classname");
         const bool is_gp_corona = type == "GPCorona";
         if (is_gp_corona || type == "EM_Corona") {
+            if (moves_with_actor(ent)) {
+                continue; // There are no actors yet
+            }
             const auto position = bsp::vec3(ent, is_gp_corona ? "origin" : "Position");
             if (!position) {
                 spdlog::warn("{} has no position", bsp::value(ent, "%name%"));
@@ -423,6 +445,10 @@ export [[nodiscard]] level_effects build_level_effects(const bsp::file& file)
                 .min_distance = parse_size(ent, "MinRadiusDistance"),
                 .max_distance = parse_size(ent, "MaxRadiusDistance"),
                 .max_visible_distance = parse_size(ent, "MaxVisibleDistance"),
+                // The bitmap isn't a part of the level, but its name is
+                .look = to_lower(bsp::value(ent, "BmpName")).contains("waterflare")
+                            ? corona_look::sun
+                            : corona_look::lamp,
             });
         } else if (type == "FogLight") {
             const auto position = bsp::vec3(ent, "Origin");

@@ -30,6 +30,9 @@ export struct picture_settings {
     float exposure = 0.0f; // In stops: each one doubles the light
     float bloom = 0.1f;    // The share of the light that is spread around; 0 turns it off
     float coronas = 1.0f;  // How bright they are; 0 turns them off
+    // How much brighter than their textures lava, lamps, screens and the sky are. The original
+    // showed the plain textures.
+    float surface_glow = 0.0f;
     bool particles = true;
     bool bolts = true;   // And the light that they give off
     bool lights = true;  // Otherwise there are only the lightmaps
@@ -212,6 +215,7 @@ void level_scene::update_uniforms(const frame_view& view, vk::Extent2D extent)
     uniforms_.light_mode = !view.picture.lights    ? light_mode::baked
                            : !view.picture.shadows ? light_mode::unshadowed
                                                    : light_mode::shadowed;
+    uniforms_.surface_glow = view.picture.surface_glow;
 
     uniform_buffer_->schedule_upload(std::span<const frame_uniforms>{&uniforms_, 1});
 }

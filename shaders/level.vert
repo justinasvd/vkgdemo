@@ -46,6 +46,6 @@ void main()
     out_view_dir = pos - eye.xyz;
     out_light_step = in_light_step;
     out_light_styles = in_light_styles;
-    out_glow = in_glow;
+    out_glow = in_glow * surface_glow;
     out_normal = mat3(transform) * in_normal;
 }

@@ -363,6 +363,11 @@ void application::show_settings()
                                ImGuiSliderFlags_AlwaysClamp)) {
             p.coronas = percent / 100.0f;
         }
+        percent = 100.0f * p.surface_glow;
+        if (ImGui::SliderFloat("Surface glow", &percent, 0.0f, 100.0f, "%.0f%%",
+                               ImGuiSliderFlags_AlwaysClamp)) {
+            p.surface_glow = percent / 100.0f;
+        }
         ImGui::Checkbox("Particles", &p.particles);
         ImGui::Checkbox("Lightning and lasers", &p.bolts);
         ImGui::Checkbox("Lights", &p.lights);

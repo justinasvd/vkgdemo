@@ -16,6 +16,7 @@ layout(set = 0, binding = 0, std140) uniform frame_uniforms
     float time_step; // In seconds since the last frame; huge if the picture is unrelated to it
     float time;      // In seconds
     uint light_mode; // One of the constants below
+    float surface_glow; // How much of the extra light of glowing surfaces is shown
 };
 
 // Mirrors light_mode in scene_view.cppm

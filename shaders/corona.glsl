@@ -12,7 +12,12 @@ struct corona {
     float min_distance;
     float max_distance;
     float max_visible_distance;
+    uint look; // One of the constants below
 };
+
+// Mirrors corona_look in level_effects.cppm
+const uint look_lamp = 0;
+const uint look_sun = 1;
 
 layout(set = 0, binding = 1, std430) readonly buffer corona_list
 {

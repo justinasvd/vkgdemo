@@ -32,8 +32,9 @@ struct frame_uniforms {
     float time_step;
     float time;
     enum light_mode light_mode;
+    float surface_glow;
 };
-static_assert(sizeof(frame_uniforms) == 216);
+static_assert(sizeof(frame_uniforms) == 220);
 
 /// @brief Of everything that is drawn before tone mapping, where light can be brighter than white.
 /// @details Every device can blend and filter it.
