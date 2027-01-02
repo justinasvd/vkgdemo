@@ -6,6 +6,7 @@ module;
 #include <Jolt/Jolt.h>
 
 #include <Jolt/Core/Factory.h>
+#include <Jolt/Core/JobSystemSingleThreaded.h>
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Body/BodyFilter.h>
@@ -23,6 +24,8 @@ module;
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
+#include <Jolt/Physics/Constraints/DistanceConstraint.h>
+#include <Jolt/Physics/PhysicsSettings.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/RegisterTypes.h>
 
@@ -44,6 +47,16 @@ namespace gdemo
 // Jolt is tuned for meters, and the units of the level are centimeters
 static constexpr float units_per_meter = 100.0f;
 
+// How far the joints let the hanging models get apart, in units of the level. The level doesn't
+// tell, but in a recording of the original there are gaps about this wide between the planks of the
+// bridge.
+static constexpr float rope_length = 3.0f;
+
+// The hanging models are heavier than the level says. That pulls the ropes tight without changing
+// how deep they sag. Otherwise a grown-up would bend the bridge so much that its ends get too steep
+// to walk up.
+static constexpr float mass_scale = 4.0f;
+
 [[nodiscard]] static JPH::Vec3 to_jolt(const glm::vec3& v) noexcept
 {
     return JPH::Vec3{v.x, v.y, v.z} / units_per_meter;
@@ -57,6 +70,11 @@ static constexpr float units_per_meter = 100.0f;
 [[nodiscard]] static JPH::Quat to_jolt(const glm::quat& q) noexcept
 {
     return {q.x, q.y, q.z, q.w};
+}
+
+[[nodiscard]] static glm::quat from_jolt(JPH::QuatArg q) noexcept
+{
+    return {q.GetW(), q.GetX(), q.GetY(), q.GetZ()};
 }
 
 /// @brief The global state of Jolt.
@@ -88,14 +106,19 @@ public:
 struct collision_layers {
     static constexpr JPH::ObjectLayer world = 0;
     static constexpr JPH::ObjectLayer moving = 1;
-    static constexpr JPH::uint count = 2;
+    static constexpr JPH::ObjectLayer hanging = 2;
+    static constexpr JPH::uint count = 3;
 
     collision_layers()
     {
         pairs.EnableCollision(world, moving);
         pairs.EnableCollision(moving, moving);
+        // The joints hold the hanging models right next to each other and to the world, where
+        // collisions would only get in the way
+        pairs.EnableCollision(hanging, moving);
         broad_phase.MapObjectToBroadPhaseLayer(world, JPH::BroadPhaseLayer{world});
         broad_phase.MapObjectToBroadPhaseLayer(moving, JPH::BroadPhaseLayer{moving});
+        broad_phase.MapObjectToBroadPhaseLayer(hanging, JPH::BroadPhaseLayer{hanging});
         // Copies what the others say, so they have to be complete by now
         object_vs_broad_phase.emplace(broad_phase, count, pairs, count);
     }
@@ -157,7 +180,7 @@ struct physics_world::impl {
         : mins(lvl.models.front().mins)
         , maxs(lvl.models.front().maxs)
     {
-        // Nothing collides with anything but the character yet, which isn't a body
+        // Only the hanging models collide with other bodies. The character isn't a body.
         static constexpr JPH::uint max_body_pairs = 1024;
         static constexpr JPH::uint max_contacts = 1024;
         system.Init(static_cast<JPH::uint>(lvl.models.size()), 0, max_body_pairs, max_contacts,
@@ -180,11 +203,38 @@ struct physics_world::impl {
                 shape, JPH::RVec3::sZero(), JPH::Quat::sIdentity(),
                 is_world ? JPH::EMotionType::Static : JPH::EMotionType::Kinematic,
                 is_world ? collision_layers::world : collision_layers::moving};
+            const auto hanging = std::ranges::find(lvl.hanging_models, i, &hanging_model::model);
+            const bool is_hanging = hanging != lvl.hanging_models.end();
+            if (is_hanging) {
+                settings.mMotionType = JPH::EMotionType::Dynamic;
+                settings.mObjectLayer = collision_layers::hanging;
+                settings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+                settings.mMassPropertiesOverride.mMass = hanging->mass * mass_scale;
+                settings.mLinearDamping = hanging->linear_damping;
+                settings.mAngularDamping = hanging->angular_damping;
+            }
             settings.mUserData = static_cast<JPH::uint64>(i);
-            model_bodies[i] = bodies.CreateAndAddBody(settings, JPH::EActivation::DontActivate);
+            model_bodies[i] = bodies.CreateAndAddBody(
+                settings, is_hanging ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
             if (model_bodies[i].IsInvalid()) {
                 throw std::runtime_error{"Too many bodies"};
             }
+            if (is_hanging) {
+                hanging_bodies.push_back({.model = hanging->model, .body = model_bodies[i]});
+            }
+        }
+        for (const joint& j : lvl.joints) {
+            const auto [first, second] = j.models;
+            if (model_bodies[first].IsInvalid() || model_bodies[second].IsInvalid()) {
+                continue;
+            }
+            JPH::DistanceConstraintSettings settings;
+            settings.SetEmbedded();
+            settings.mPoint1 = settings.mPoint2 = JPH::RVec3{to_jolt(j.position)};
+            settings.mMinDistance = 0.0f;
+            settings.mMaxDistance = rope_length / units_per_meter;
+            system.AddConstraint(
+                bodies.CreateConstraint(&settings, model_bodies[first], model_bodies[second]));
         }
         system.OptimizeBroadPhase();
         spdlog::debug("Physics: {} solids in {} bodies", solid_count, system.GetNumBodies());
@@ -222,11 +272,20 @@ struct physics_world::impl {
         return !hit.HadHit();
     }
 
+    struct hanging_body {
+        std::uint32_t model;
+        JPH::BodyID body;
+        pose previous = {}; // As of the last two steps
+        pose current = {};
+    };
+
     jolt_runtime runtime;
     collision_layers layers;
     JPH::PhysicsSystem system;
     std::vector<JPH::BodyID> model_bodies; // Invalid for the models without anything solid
+    std::vector<hanging_body> hanging_bodies;
     JPH::TempAllocatorImplWithMallocFallback scratch{1024 * 1024};
+    JPH::JobSystemSingleThreaded jobs{JPH::cMaxPhysicsJobs};
     glm::vec3 mins; // Of the world
     glm::vec3 maxs;
 };
@@ -273,8 +332,8 @@ void physics_world::move_model(std::uint32_t model, const pose& from, const pose
     if (body.IsInvalid()) {
         return;
     }
-    // This only sets the velocity, which is all that characters look at. JPH::PhysicsSystem never
-    // gets updated, so the next call has to put the body in place.
+    // This only sets the velocity, which is all that characters look at. In a level where nothing
+    // hangs, step() doesn't move the body, so the next call has to put it in place.
     auto& bodies = impl_->system.GetBodyInterfaceNoLock();
     bodies.SetPositionAndRotation(body, JPH::RVec3{to_jolt(from.position)},
                                   to_jolt(from.orientation), JPH::EActivation::DontActivate);
@@ -292,6 +351,30 @@ void physics_world::place_model(std::uint32_t model, const pose& at)
     bodies.SetPositionRotationAndVelocity(body, JPH::RVec3{to_jolt(at.position)},
                                           to_jolt(at.orientation), JPH::Vec3::sZero(),
                                           JPH::Vec3::sZero());
+}
+
+void physics_world::step(std::chrono::duration<float> dt)
+{
+    if (impl_->hanging_bodies.empty()) {
+        return;
+    }
+    // The only error is that there are too many contacts, and then some of them get ignored
+    std::ignore = impl_->system.Update(dt.count(), 1, &impl_->scratch, &impl_->jobs);
+    const auto& bodies = impl_->system.GetBodyInterfaceNoLock();
+    for (impl::hanging_body& b : impl_->hanging_bodies) {
+        JPH::RVec3 position;
+        JPH::Quat orientation;
+        bodies.GetPositionAndRotation(b.body, position, orientation);
+        b.previous = std::exchange(b.current, {.position = from_jolt(JPH::Vec3{position}),
+                                               .orientation = from_jolt(orientation)});
+    }
+}
+
+void physics_world::place_models(float t, std::span<glm::mat4> transforms) const
+{
+    for (const impl::hanging_body& b : impl_->hanging_bodies) {
+        transforms[b.model] = to_matrix(interpolate(b.previous, b.current, t));
+    }
 }
 
 float physics_world::clear_distance(const glm::vec3& from, const glm::vec3& to) const
@@ -448,11 +531,18 @@ void character::move(const glm::vec3& velocity, float step_height, std::chrono::
     settings.mWalkStairsStepUp = JPH::Vec3::sZero(); // See walk_up()
 
     const bool was_supported = impl_->body->IsSupported();
+    const bool is_jumping = velocity.y > ground_velocity().y + 1.0f;
     const glm::vec3 before = position();
     impl_->body->SetLinearVelocity(to_jolt(velocity));
-    // That gravity is the force on what is underfoot, which doesn't give way
-    impl_->with_filters(&JPH::CharacterVirtual::ExtendedUpdate, dt.count(), JPH::Vec3::sZero(),
-                        settings);
+    // That gravity is the force on what is underfoot, which only gives way if it hangs
+    impl_->with_filters(&JPH::CharacterVirtual::ExtendedUpdate, dt.count(),
+                        impl_->world.system.GetGravity(), settings);
+    if (was_supported && !impl_->body->IsSupported() && !is_jumping) {
+        // ExtendedUpdate() never sticks to the floor on the way up, but something that hangs can
+        // slow down meanwhile
+        std::ignore = impl_->with_filters(&JPH::CharacterVirtual::StickToFloor,
+                                          settings.mStickToFloorStepDown);
+    }
 
     if (was_supported && velocity.y <= 0.0f && step > 0.0f) {
         const glm::vec3 wanted = glm::vec3{velocity.x, 0.0f, velocity.z} * dt.count();

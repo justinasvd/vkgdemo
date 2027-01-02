@@ -51,6 +51,15 @@ public:
     /// @brief Puts a model somewhere, and leaves it at rest there.
     void place_model(std::uint32_t model, const pose& at);
 
+    /// @brief Lets the hanging models swing, and moves the other ones to where move_model() said.
+    /// This comes last in a step, after the characters, who push the hanging models.
+    void step(std::chrono::duration<float> dt);
+
+    /// @brief Puts the hanging models in place for a frame.
+    /// @param t How far the time is from the last step but one, 0, to the last one, 1
+    /// @param transforms One for each model of the level
+    void place_models(float t, std::span<glm::mat4> transforms) const;
+
     /// @brief Whether a model would leave a character no room to get out of its way.
     /// @param to Close to where the model is now
     [[nodiscard]] bool would_crush(std::uint32_t model, const pose& to, const character& who) const;

@@ -75,6 +75,22 @@ export struct control {
     std::vector<std::uint32_t> machines; // Into level::machines. It is one itself.
 };
 
+/// @brief A model that hangs from its joints, and otherwise goes where it is pushed.
+export struct hanging_model {
+    std::uint32_t model = 0; // Index of a bsp::model
+    float mass = 0.0f;       // In kilograms
+
+    // The part of the speed that is lost per second
+    float linear_damping = 0.0f;
+    float angular_damping = 0.0f;
+};
+
+/// @brief A short rope between two models, both ends of which are at the same point at first.
+export struct joint {
+    glm::vec3 position;
+    std::array<std::uint32_t, 2> models; // The second one can be the world
+};
+
 /// @brief What the simulation has to know of a level. How it looks is up to level_mesh.
 export struct level {
     std::vector<bsp::plane> planes;
@@ -87,6 +103,9 @@ export struct level {
     std::vector<machine> machines;
     std::vector<sensor> sensors;
     std::vector<control> controls;
+
+    std::vector<hanging_model> hanging_models;
+    std::vector<joint> joints; // Between the hanging models, and from them to the world
 
     pose start;
 };
@@ -281,8 +300,7 @@ static void add_triggers(const bsp::file& file, level& lvl)
         } else if (type == "EM_Spout" && bsp::burst_length(ent)) {
             trigger = trigger_name(ent, "TriggerName");
         }
-        // That is a piston which pushes the bridge, and the bridge needs rigid bodies
-        if (trigger.empty() || trigger == "push") {
+        if (trigger.empty()) {
             continue;
         }
 
@@ -304,6 +322,14 @@ static void add_triggers(const bsp::file& file, level& lvl)
         const glm::vec3 mins = file.models[model].mins;
         const glm::vec3 maxs = file.models[model].maxs;
         it->volumes.push_back({.mins = mins, .maxs = maxs});
+        if (trigger == "push") {
+            // That is a piston at the bottom of the lava, which throws the bridge up from below.
+            // The level doesn't tell what sets it off. In a recording of the original, that happens
+            // while the camera is still on its way to the bridge.
+            static constexpr float up_to_bridge = 200.0f;
+            it->volumes.back().maxs.y += up_to_bridge;
+            it->volumes.back().reach = 300.0f;
+        }
         if (is_door) {
             // The position is on the ground plan, and has nothing to do with the height
             const auto position = bsp::vec3(ent, "Origin");
@@ -366,10 +392,57 @@ static void add_triggers(const bsp::file& file, level& lvl)
                   lvl.sensors.size(), lvl.controls.size());
 }
 
+/// @brief Finds the models that hang from joints, which is how the bridge is made.
+static void add_hanging_models(const bsp::file& file, level& lvl)
+{
+    // The joints refer to the objects by name. There is also a scale from units to meters, which is
+    // the same everywhere.
+    std::map<std::string_view, std::uint32_t> models;
+    for (const bsp::entity& ent : file.entities) {
+        if (bsp::value(ent, "classname") != "PhysicsObject") {
+            continue;
+        }
+        const auto number = [&](std::string_view key) {
+            return bsp::numbers(ent, key).value_or(std::array{0.0f})[0];
+        };
+        const hanging_model hanging{.model = bsp::find_model(file, ent),
+                                    .mass = number("mass"),
+                                    .linear_damping = std::max(number("linearDamping"), 0.0f),
+                                    .angular_damping = std::max(number("angularDamping"), 0.0f)};
+        const std::string_view name = bsp::value(ent, "%name%");
+        if (hanging.model == 0 || hanging.mass <= 0.0f ||
+            std::ranges::contains(lvl.hanging_models, hanging.model, &hanging_model::model)) {
+            spdlog::warn("{} has no mass, or no model of its own", name);
+            continue;
+        }
+        models.emplace(name, hanging.model);
+        lvl.hanging_models.push_back(hanging);
+    }
+
+    for (const bsp::entity& ent : file.entities) {
+        if (bsp::value(ent, "classname") != "PhysicsJoint") {
+            continue;
+        }
+        const auto position = bsp::vec3(ent, "Origin");
+        const auto first = models.find(bsp::value(ent, "physicsObject1"));
+        const std::string_view other = bsp::value(ent, "physicsObject2"); // None for the world
+        const auto second = models.find(other);
+        if (!position || first == models.end() || (!other.empty() && second == models.end())) {
+            spdlog::warn("{} has nothing to hold together", bsp::value(ent, "%name%"));
+            continue;
+        }
+        lvl.joints.push_back(
+            {.position = *position,
+             .models = {first->second, second != models.end() ? second->second : 0}});
+    }
+    spdlog::debug("{} models hang from {} joints", lvl.hanging_models.size(), lvl.joints.size());
+}
+
 export [[nodiscard]] level build_level(bsp::file file)
 {
     level res{.movers = find_movers(file), .start = find_start(file)};
     add_triggers(file, res);
+    add_hanging_models(file, res);
     res.planes = std::move(file.planes);
     res.nodes = std::move(file.nodes);
     res.leafs = std::move(file.leafs);

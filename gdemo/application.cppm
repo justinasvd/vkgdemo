@@ -216,6 +216,7 @@ void application::step(const move_input& input)
     machinery_.step(std::visit([](const auto& c) { return c.where(); }, controller_),
                     walker != nullptr ? &walker->body() : nullptr, tick);
     std::visit([&](auto& c) { c.step(input, tick); }, controller_);
+    physics_.step(tick);
 }
 
 void application::render_frame(const move_input& input)
@@ -238,6 +239,7 @@ void application::render_frame(const move_input& input)
         model_transforms_[m.model] = to_matrix(m.looped(time_));
     }
     machinery_.place_models(t, model_transforms_);
+    physics_.place_models(t, model_transforms_);
     ui_.build([this] {
         show_frame_rate();
         show_settings();
