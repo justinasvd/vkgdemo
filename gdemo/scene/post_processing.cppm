@@ -76,8 +76,8 @@ image_version post_processing::add_bloom(render_graph& graph, const image_versio
     std::vector<image_version> levels;
     for (std::uint32_t i = 0; i != bloom_levels; ++i) {
         auto image = graph.add<image_resource>(std::format("bloom 1/{}", 2u << i),
-                                                vk::ImageUsageFlagBits::eColorAttachment |
-                                                    vk::ImageUsageFlagBits::eSampled);
+                                               vk::ImageUsageFlagBits::eColorAttachment |
+                                                   vk::ImageUsageFlagBits::eSampled);
         image->format(hdr_format);
         image->halve(i + 1);
 
@@ -87,12 +87,12 @@ image_version post_processing::add_bloom(render_graph& graph, const image_versio
         stage->add_push_constant_range(
             {vk::ShaderStageFlagBits::eFragment, 0, sizeof(std::uint32_t)});
         const std::uint32_t is_first = i == 0;
-        stage->set_on_record(
-            [is_first](const graphics_pass& pass, const vk::raii::CommandBuffer& cmd_buf) {
-                cmd_buf.pushConstants<std::uint32_t>(
-                    *pass.layout, vk::ShaderStageFlagBits::eFragment, 0, is_first);
-                cmd_buf.draw(3, 1, 0, 0);
-            });
+        stage->set_on_record([is_first](const graphics_pass& pass,
+                                        const vk::raii::CommandBuffer& cmd_buf) {
+            cmd_buf.pushConstants<std::uint32_t>(*pass.layout, vk::ShaderStageFlagBits::eFragment,
+                                                 0, is_first);
+            cmd_buf.draw(3, 1, 0, 0);
+        });
         levels.push_back(stage->write(image, load_op::discard));
     }
 
@@ -132,12 +132,12 @@ image_version post_processing::add_stages(render_graph& graph, const image_versi
     tonemap->bind_texture(bloom, 1);
     tonemap->add_push_constant_range(
         {vk::ShaderStageFlagBits::eFragment, 0, sizeof(tonemap_constants)});
-    tonemap->set_on_record(
-        [this](const graphics_pass& pass, const vk::raii::CommandBuffer& cmd_buf) {
-            cmd_buf.pushConstants<tonemap_constants>(
-                *pass.layout, vk::ShaderStageFlagBits::eFragment, 0, constants_);
-            cmd_buf.draw(3, 1, 0, 0);
-        });
+    tonemap->set_on_record([this](const graphics_pass& pass,
+                                  const vk::raii::CommandBuffer& cmd_buf) {
+        cmd_buf.pushConstants<tonemap_constants>(*pass.layout, vk::ShaderStageFlagBits::eFragment,
+                                                 0, constants_);
+        cmd_buf.draw(3, 1, 0, 0);
+    });
     return tonemap->write(target, load_op::discard);
 }
 

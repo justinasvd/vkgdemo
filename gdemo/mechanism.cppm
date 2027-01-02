@@ -14,7 +14,7 @@ export using motion_time = std::chrono::duration<double>;
 /// @brief A part of a motion that is gone through without a stop.
 export struct motion_leg {
     motion_time begin{0};
-    motion_time end{0}; // Comes before `begin` if this part is played backward
+    motion_time end{0};  // Comes before `begin` if this part is played backward
     motion_time rest{0}; // How long something automatic waits before it goes on from `end`
 };
 

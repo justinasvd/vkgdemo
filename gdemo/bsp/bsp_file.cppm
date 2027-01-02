@@ -52,11 +52,11 @@ enum class chunk_type : std::int32_t {
 [[nodiscard]] constexpr std::string_view name(chunk_type type) noexcept
 {
     static constexpr std::array<std::string_view, 25> names{
-        "header",       "models",     "nodes",        "bnodes",        "leafs",
-        "clusters",     "areas",      "area_portals", "leaf_sides",    "portals",
-        "planes",       "faces",      "leaf_faces",   "vert_index",    "verts",
-        "rgb_verts",    "ent_data",   "texinfo",      "textures",      "texture_data",
-        "lightmap_data", "visdata",   "sky_data",     "palettes",      "motions",
+        "header",        "models",   "nodes",        "bnodes",     "leafs",
+        "clusters",      "areas",    "area_portals", "leaf_sides", "portals",
+        "planes",        "faces",    "leaf_faces",   "vert_index", "verts",
+        "rgb_verts",     "ent_data", "texinfo",      "textures",   "texture_data",
+        "lightmap_data", "visdata",  "sky_data",     "palettes",   "motions",
     };
     const auto i = static_cast<std::size_t>(type);
     return i < names.size() ? names[i] : type == chunk_type::file_end ? "file_end" : "unknown";
@@ -538,8 +538,8 @@ static void validate(const file& f)
         case chunk_type::motions:
             // A level without them is as good, apart from standing still
             try {
-                f.motions = parse_motions(
-                    {reinterpret_cast<const char*>(bytes.data()), bytes.size()});
+                f.motions =
+                    parse_motions({reinterpret_cast<const char*>(bytes.data()), bytes.size()});
             } catch (const std::runtime_error& e) {
                 spdlog::warn("Nothing is going to move: {}", e.what());
             }
@@ -568,8 +568,8 @@ export [[nodiscard]] std::uint32_t find_model(const file& f, const entity& ent)
             }
         }
     }
-    spdlog::warn("{} belongs to the model '{}', which the level doesn't have",
-                 value(ent, "%name%"), name);
+    spdlog::warn("{} belongs to the model '{}', which the level doesn't have", value(ent, "%name%"),
+                 name);
     return 0;
 }
 

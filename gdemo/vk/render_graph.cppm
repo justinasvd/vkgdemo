@@ -481,8 +481,8 @@ protected:
     template <typename T>
     resource_version<T> add_write(const resource_version<T>& target, load_op load)
     {
-        writes_.emplace_back(
-            resource_ref{node_handle<T>::kind(), target.index(), target.number()}, load);
+        writes_.emplace_back(resource_ref{node_handle<T>::kind(), target.index(), target.number()},
+                             load);
         return target.next();
     }
 
@@ -496,14 +496,16 @@ protected:
 
 public:
     /// @brief Declares that this stage reads `res`, before it is written again.
-    template <typename T> void read(const resource_version<T>& res)
+    template <typename T>
+    void read(const resource_version<T>& res)
         requires std::derived_from<T, render_resource>
     {
         reads_.emplace_back(node_handle<T>::kind(), res.index(), res.number());
     }
 
     /// @overload
-    template <typename T> void read(const node_handle<T>& res)
+    template <typename T>
+    void read(const node_handle<T>& res)
         requires std::derived_from<T, render_resource>
     {
         read(resource_version<T>{res});
@@ -603,8 +605,7 @@ public:
     using runtime_type = graphics_pass;
 
     explicit graphics_stage(std::string_view name)
-        : render_stage(name,
-                       vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment)
+        : render_stage(name, vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment)
     {
     }
 
@@ -634,8 +635,7 @@ public:
     /// @details It is called while rendering to the images that the stage writes, with the pipeline
     /// and the vertex and index buffers bound. The scissor covers the images, and may be reduced.
     /// Depth is written according to the options, which may be overridden as well.
-    void set_on_record(
-        std::function<void(const graphics_pass&, const vk::raii::CommandBuffer&)> fn)
+    void set_on_record(std::function<void(const graphics_pass&, const vk::raii::CommandBuffer&)> fn)
     {
         on_record_ = std::move(fn);
     }
@@ -790,13 +790,13 @@ stage_descriptors render_stage::build_descriptors(
                                                "its data before compiling the graph",
                                                buf.name())};
         }
-        add_binding(binding,
-                    buf.usage() & vk::BufferUsageFlagBits::eUniformBuffer
-                        ? vk::DescriptorType::eUniformBuffer
-                        : vk::DescriptorType::eStorageBuffer,
-                    nullptr,
-                    &buffer_infos.emplace_back(physical_buffers[index].buffer->handle(), 0,
-                                               vk::WholeSize));
+        add_binding(
+            binding,
+            buf.usage() & vk::BufferUsageFlagBits::eUniformBuffer
+                ? vk::DescriptorType::eUniformBuffer
+                : vk::DescriptorType::eStorageBuffer,
+            nullptr,
+            &buffer_infos.emplace_back(physical_buffers[index].buffer->handle(), 0, vk::WholeSize));
     }
     for (const auto& [index, binding] : texture_bindings_) {
         add_binding(binding, vk::DescriptorType::eCombinedImageSampler,
@@ -821,10 +821,10 @@ stage_descriptors render_stage::build_descriptors(
     }
 
     // Set 0 may be empty if there are only materials
-    res.layouts.push_back(dev.named(
-        dev.handle().createDescriptorSetLayout(vk::DescriptorSetLayoutCreateInfo{
-            {}, static_cast<std::uint32_t>(bindings.size()), bindings.data()}),
-        name()));
+    res.layouts.push_back(
+        dev.named(dev.handle().createDescriptorSetLayout(vk::DescriptorSetLayoutCreateInfo{
+                      {}, static_cast<std::uint32_t>(bindings.size()), bindings.data()}),
+                  name()));
     if (!materials_.empty()) {
         const vk::DescriptorSetLayoutBinding binding{0, vk::DescriptorType::eCombinedImageSampler,
                                                      1, shader_stages_};
@@ -864,9 +864,11 @@ stage_descriptors render_stage::build_descriptors(
     return res;
 }
 
-vk::raii::Pipeline graphics_stage::build_graphics_pipeline(
-    const device& dev, std::span<const buffer_resource> res, vk::Extent2D extent,
-    vk::PipelineLayout layout, const attachment_formats& formats) const
+vk::raii::Pipeline graphics_stage::build_graphics_pipeline(const device& dev,
+                                                           std::span<const buffer_resource> res,
+                                                           vk::Extent2D extent,
+                                                           vk::PipelineLayout layout,
+                                                           const attachment_formats& formats) const
 {
     // Every vertex buffer that the stage reads gets a binding
     std::vector<vk::VertexInputAttributeDescription> attribute_bindings;
@@ -899,8 +901,7 @@ vk::raii::Pipeline graphics_stage::build_graphics_pipeline(
             attribute.binding = it->second;
             attribute_bindings.push_back(attribute);
         }
-        vertex_bindings.emplace_back(it->second, buf.element_size(),
-                                     vk::VertexInputRate::eVertex);
+        vertex_bindings.emplace_back(it->second, buf.element_size(), vk::VertexInputRate::eVertex);
     }
 
     return create_graphics_pipeline(dev, attribute_bindings, vertex_bindings, shaders_,
@@ -1095,8 +1096,7 @@ private:
     };
 }
 
-template <typename... Ts> struct type_list_t {
-};
+template <typename... Ts> struct type_list_t {};
 
 template <typename List> struct runtime_type_list;
 template <typename... Ts> struct runtime_type_list<type_list_t<Ts...>> {
@@ -1116,20 +1116,17 @@ using storage_tuple_t = typename storage_tuple<Vec, List>::type;
 // contains<T, type_list_t<...>>
 template <typename T, typename List> struct contains;
 template <typename T, typename... Ts>
-struct contains<T, type_list_t<Ts...>> : std::bool_constant<(std::same_as<T, Ts> || ...)> {
-};
+struct contains<T, type_list_t<Ts...>> : std::bool_constant<(std::same_as<T, Ts> || ...)> {};
 template <typename T, typename List> inline constexpr bool contains_v = contains<T, List>::value;
 
 // index_in_type_list<T, type_list_t<...>>
 template <typename T, typename List> struct index_in_type_list;
 template <typename T, typename... Ts>
-struct index_in_type_list<T, type_list_t<T, Ts...>> : std::integral_constant<std::size_t, 0> {
-};
+struct index_in_type_list<T, type_list_t<T, Ts...>> : std::integral_constant<std::size_t, 0> {};
 
 template <typename T, typename U, typename... Ts>
 struct index_in_type_list<T, type_list_t<U, Ts...>>
-    : std::integral_constant<std::size_t, 1 + index_in_type_list<T, type_list_t<Ts...>>::value> {
-};
+    : std::integral_constant<std::size_t, 1 + index_in_type_list<T, type_list_t<Ts...>>::value> {};
 
 /// @brief Orders the stages of a frame by what they read and write, and synchronizes them.
 export class [[nodiscard("render_graph must be kept alive while rendering frames")]] render_graph
@@ -1532,9 +1529,8 @@ void render_graph::rebuild_swapchain_targets(const device& dev, const swapchain&
             stage.build_descriptors(dev, nodes<buffer_resource>(), runtime<buffer_resource>(),
                                     runtime<texture_resource>(), nodes<image_resource>(), images);
         auto layout = stage.build_pipeline_layout(dev, descriptors.layouts);
-        graphics_pass& pass =
-            passes.emplace_back(std::move(descriptors), std::move(layout),
-                                stage.output_formats(nodes<image_resource>()));
+        graphics_pass& pass = passes.emplace_back(std::move(descriptors), std::move(layout),
+                                                  stage.output_formats(nodes<image_resource>()));
         pass.extent = stage.output_extent(images);
 
         if (!stage.shaders_.empty()) {
@@ -1828,9 +1824,7 @@ void render_graph::render(const device& dev, std::uint32_t image_index, frame_co
     for (physical_image& img : runtime<image_resource>()) {
         if (img.is_swapchain()) {
             barriers.add(img.state,
-                         {vk::PipelineStageFlagBits2::eNone,
-                          {},
-                          vk::ImageLayout::ePresentSrcKHR},
+                         {vk::PipelineStageFlagBits2::eNone, {}, vk::ImageLayout::ePresentSrcKHR},
                          img.image(image_index), vk::ImageAspectFlagBits::eColor);
         }
     }

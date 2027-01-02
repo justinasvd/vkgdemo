@@ -80,13 +80,13 @@ image_version bolts::add_stages(render_graph& graph, const scene_view& view,
     const auto count = static_cast<std::uint32_t>(list_.size());
     const auto arc_count = static_cast<std::uint32_t>(
         std::ranges::count_if(list_, std::not_fn(&level_effects::bolt::is_laser)));
-    stage->set_on_record([count, arc_count](const graphics_pass&,
-                                            const vk::raii::CommandBuffer& cmd_buf) {
-        // Mirrors shaders/bolt.vert: the trunk, and then the branches
-        static constexpr std::uint32_t arc_segments = 48 + 7 * 12;
-        cmd_buf.draw(6 * arc_segments, arc_count, 0, 0);
-        cmd_buf.draw(6, count - arc_count, 0, arc_count);
-    });
+    stage->set_on_record(
+        [count, arc_count](const graphics_pass&, const vk::raii::CommandBuffer& cmd_buf) {
+            // Mirrors shaders/bolt.vert: the trunk, and then the branches
+            static constexpr std::uint32_t arc_segments = 48 + 7 * 12;
+            cmd_buf.draw(6 * arc_segments, arc_count, 0, 0);
+            cmd_buf.draw(6, count - arc_count, 0, arc_count);
+        });
     return stage->write(picture.color, load_op::load);
 }
 
@@ -96,9 +96,8 @@ void bolts::update(std::chrono::duration<float> time, bool is_enabled)
     if (list_.empty() || !is_enabled) {
         return;
     }
-    current_.assign_range(list_ | std::views::transform([time](const level_effects::bolt& b) {
-                              return b.at(time);
-                          }));
+    current_.assign_range(
+        list_ | std::views::transform([time](const level_effects::bolt& b) { return b.at(time); }));
     buffer_->schedule_upload(std::span<const level_effects::bolt>{current_});
 }
 

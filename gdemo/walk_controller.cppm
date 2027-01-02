@@ -59,9 +59,8 @@ public:
     [[nodiscard]] pose interpolated(float t) const noexcept
     {
         pose res{.position = glm::mix(previous_.eye, current_.eye, t)};
-        res.turn({.yaw = yaw_,
-                  .pitch = pitch_,
-                  .roll = std::lerp(previous_.roll, current_.roll, t)});
+        res.turn(
+            {.yaw = yaw_, .pitch = pitch_, .roll = std::lerp(previous_.roll, current_.roll, t)});
         return res;
     }
 
@@ -124,7 +123,7 @@ private:
     float yaw_ = 0.0f;
     float pitch_ = 0.0f;
     float jump_time_left_ = 0.0f; // To land, for a jump that was asked for
-    glm::vec3 eye_offset_; // Smooths out steps
+    glm::vec3 eye_offset_;        // Smooths out steps
     state previous_;
     state current_;
     bool is_jump_used_ = true; // Each jump takes a new key press, which can come before the landing

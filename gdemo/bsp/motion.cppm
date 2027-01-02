@@ -13,8 +13,7 @@ namespace gdemo::bsp
 
 /// @brief The path of a model.
 export struct motion {
-    template <typename T>
-    struct key {
+    template <typename T> struct key {
         float time; // In seconds
         T value;
     };
@@ -66,8 +65,7 @@ public:
     }
 
     /// @brief Reads a line that has to start with N numbers.
-    template <std::size_t N>
-    [[nodiscard]] std::array<float, N> numbers()
+    template <std::size_t N> [[nodiscard]] std::array<float, N> numbers()
     {
         const auto res = next().and_then(parse_numbers<N>);
         if (!res) {
@@ -205,8 +203,7 @@ template <typename T>
 
 /// @brief Four successive keys, and the times in between. The ends of a path that isn't a loop are
 /// there twice, so that it starts and stops gently.
-template <typename T>
-struct spline_segment {
+template <typename T> struct spline_segment {
     std::array<T, 4> values;
     std::array<float, 3> steps;
     float t; // How far it is from the second key, 0, to the third one, 1
@@ -296,8 +293,8 @@ pose motion::looped(std::chrono::duration<double> time) const
 {
     const double begin = begin_time();
     const double length = end_time() - begin;
-    return at(std::chrono::duration<double>{
-        length > 0.0 ? begin + std::fmod(time.count(), length) : begin});
+    return at(std::chrono::duration<double>{length > 0.0 ? begin + std::fmod(time.count(), length)
+                                                         : begin});
 }
 
 } // namespace gdemo::bsp

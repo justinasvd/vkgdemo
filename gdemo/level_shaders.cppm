@@ -9,6 +9,8 @@ import std;
 namespace gdemo::shaders
 {
 
+// clang-format off: it would put a space into the names of the files, which are then not found
+
 // SPIR-V is a stream of 32-bit words
 alignas(std::uint32_t) inline constexpr unsigned char bloom_down_frag_code[] = {
 #embed <bloom_down.frag.spv>
@@ -67,6 +69,8 @@ alignas(std::uint32_t) inline constexpr unsigned char shadow_vert_code[] = {
 alignas(std::uint32_t) inline constexpr unsigned char tonemap_frag_code[] = {
 #embed <tonemap.frag.spv>
 };
+
+// clang-format on
 
 [[nodiscard]] inline std::span<const std::byte> bloom_down_frag() noexcept
 {

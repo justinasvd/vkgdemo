@@ -249,9 +249,8 @@ std::optional<glm::vec3> physics_world::find_room(const glm::vec3& center, float
     // Mostly the floor is in the way, and sometimes a wall
     std::vector<glm::vec3> offsets;
     const float step = shape.radius / 2.0f;
-    for (const auto [x, y, z] :
-         std::views::cartesian_product(std::views::iota(-3, 4), std::views::iota(-4, 13),
-                                       std::views::iota(-3, 4))) {
+    for (const auto [x, y, z] : std::views::cartesian_product(
+             std::views::iota(-3, 4), std::views::iota(-4, 13), std::views::iota(-3, 4))) {
         offsets.emplace_back(glm::vec3{x, y, z} * step);
     }
     std::ranges::stable_sort(offsets, {}, [](const glm::vec3& v) { return glm::dot(v, v); });

@@ -129,8 +129,7 @@ private:
 
 [[nodiscard]] static image_version add_back_buffer(render_graph& graph)
 {
-    auto image =
-        graph.add<image_resource>("back buffer", vk::ImageUsageFlagBits::eColorAttachment);
+    auto image = graph.add<image_resource>("back buffer", vk::ImageUsageFlagBits::eColorAttachment);
     image->bind_to_swapchain();
     return image;
 }
@@ -151,8 +150,7 @@ renderer::renderer(const std::string& title, unsigned int width, unsigned int he
 
     , surface_(window_, instance_)
 
-    , device_(instance_, surface_, required_device_extensions, required_features,
-              gpu_index)
+    , device_(instance_, surface_, required_device_extensions, required_features, gpu_index)
 
     , frames_{frame_context{device_}, frame_context{device_}}
 

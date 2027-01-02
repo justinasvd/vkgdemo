@@ -162,13 +162,13 @@ shadow_maps::shadow_maps(const device& dev, render_graph& graph, const level_geo
                          std::vector<shadow_caster> lights)
     : shadow_vert_(dev, vk::ShaderStageFlagBits::eVertex, "shadow.vert", shaders::shadow_vert())
     , geometry_(geometry)
-    , image_(graph.add<image_resource>("shadow maps",
-                                       vk::ImageUsageFlagBits::eDepthStencilAttachment |
-                                           vk::ImageUsageFlagBits::eSampled))
-    , vertex_buffer_(graph.add<buffer_resource>("shadow vertices",
-                                                vk::BufferUsageFlagBits::eVertexBuffer))
-    , index_buffer_(graph.add<buffer_resource>("shadow indices",
-                                               vk::BufferUsageFlagBits::eIndexBuffer))
+    , image_(
+          graph.add<image_resource>("shadow maps", vk::ImageUsageFlagBits::eDepthStencilAttachment |
+                                                       vk::ImageUsageFlagBits::eSampled))
+    , vertex_buffer_(
+          graph.add<buffer_resource>("shadow vertices", vk::BufferUsageFlagBits::eVertexBuffer))
+    , index_buffer_(
+          graph.add<buffer_resource>("shadow indices", vk::BufferUsageFlagBits::eIndexBuffer))
     , lights_(std::move(lights))
     , positions_(std::from_range,
                  geometry.mesh().vertices | std::views::transform(&level_mesh::vertex::pos))
@@ -183,8 +183,8 @@ shadow_maps::shadow_maps(const device& dev, render_graph& graph, const level_geo
     vertex_buffer_->add_vertex_attribute(vk::Format::eR32G32B32Sfloat, 0);
     vertex_buffer_->schedule_upload(std::span<const glm::vec3>{positions_});
     index_buffer_->schedule_upload(std::span<const std::uint32_t>{indices_});
-    spdlog::debug("Shadows: {} lights in {}x{} texels, {} triangles", lights_.size(),
-                  extent_.width, extent_.height, indices_.size() / 3);
+    spdlog::debug("Shadows: {} lights in {}x{} texels, {} triangles", lights_.size(), extent_.width,
+                  extent_.height, indices_.size() / 3);
 }
 
 void shadow_maps::place_tiles(const device& dev)
@@ -196,8 +196,7 @@ void shadow_maps::place_tiles(const device& dev)
     static constexpr std::uint32_t max_size = 512;
     static constexpr std::uint32_t preferred_width = 8192;
 
-    const std::uint32_t limit =
-        dev.physical_device().getProperties().limits.maxImageDimension2D;
+    const std::uint32_t limit = dev.physical_device().getProperties().limits.maxImageDimension2D;
     const std::uint32_t width = std::min(limit, preferred_width);
 
     tiles_.resize(lights_.size());
@@ -338,8 +337,7 @@ image_version shadow_maps::add_stage(render_graph& graph)
     stage->bind_buffer(vertex_buffer_, 0);
     stage->read(index_buffer_);
     stage->add_shader(shadow_vert_);
-    stage->add_push_constant_range(
-        {vk::ShaderStageFlagBits::eVertex, 0, sizeof(shadow_constants)});
+    stage->add_push_constant_range({vk::ShaderStageFlagBits::eVertex, 0, sizeof(shadow_constants)});
     stage->set_condition([this] { return !draws_.empty(); });
     stage->set_on_record(std::bind_front(&shadow_maps::draw, this));
     return stage->write(image_, load_op::load);
@@ -356,13 +354,12 @@ glm::vec3 shadow_maps::position(std::size_t light) const
                                      float radius) noexcept
 {
     const glm::mat4 rows = glm::transpose(view.view_proj);
-    return std::ranges::all_of(
-        std::array{rows[3] + rows[0], rows[3] - rows[0], rows[3] + rows[1], rows[3] - rows[1],
-                   view.clip_plane},
-        [&](const glm::vec4& plane) {
-            return glm::dot(plane, glm::vec4{center, 1.0f}) >=
-                   -radius * glm::length(glm::vec3{plane});
-        });
+    return std::ranges::all_of(std::array{rows[3] + rows[0], rows[3] - rows[0], rows[3] + rows[1],
+                                          rows[3] - rows[1], view.clip_plane},
+                               [&](const glm::vec4& plane) {
+                                   return glm::dot(plane, glm::vec4{center, 1.0f}) >=
+                                          -radius * glm::length(glm::vec3{plane});
+                               });
 }
 
 void shadow_maps::update(std::span<const frame_uniforms* const> views)
@@ -422,8 +419,7 @@ void shadow_maps::update(std::span<const frame_uniforms* const> views)
 
     // The border is what makes it wider than 90 degrees
     const glm::vec2 scale = glm::vec2{0.5f * size - shadow_maps::border} / half_image;
-    const glm::vec2 center =
-        (glm::vec2{side_origin(tile, side)} + 0.5f * size) / half_image - 1.0f;
+    const glm::vec2 center = (glm::vec2{side_origin(tile, side)} + 0.5f * size) / half_image - 1.0f;
 
     const auto& [right, down, forward] = cube_sides[side];
     const glm::mat4 rows{
@@ -443,10 +439,10 @@ void shadow_maps::draw(const graphics_pass& pass, const vk::raii::CommandBuffer&
         return vk::Rect2D{{origin.x, origin.y}, {tile.size, tile.size}};
     };
 
-    const auto cleared = draws_ | std::views::transform([&](const side_draw& d) {
-                             return vk::ClearRect{area(d), 0, 1};
-                         }) |
-                         std::ranges::to<std::vector>();
+    const auto cleared =
+        draws_ |
+        std::views::transform([&](const side_draw& d) { return vk::ClearRect{area(d), 0, 1}; }) |
+        std::ranges::to<std::vector>();
     cmd_buf.clearAttachments(vk::ClearAttachment{vk::ImageAspectFlagBits::eDepth, 0,
                                                  vk::ClearDepthStencilValue{1.0f, 0}},
                              cleared);
@@ -459,8 +455,7 @@ void shadow_maps::draw(const graphics_pass& pass, const vk::raii::CommandBuffer&
     for (const side_draw& d : draws_) {
         const shadow_caster& l = lights_[d.light];
         const glm::vec3 light = position(d.light);
-        const glm::mat4 to_side =
-            side_transform(tiles_[d.light], d.side, extent_, light, l.reach);
+        const glm::mat4 to_side = side_transform(tiles_[d.light], d.side, extent_, light, l.reach);
         cmd_buf.setScissor(0, area(d));
         if (const index_range& range = world_[d.light][d.side]; range.count != 0) {
             draw_range(to_side, range);

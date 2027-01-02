@@ -86,9 +86,8 @@ mirrors::mirrors(const device& dev, render_graph& graph, level_geometry& geometr
 scene_images mirrors::add_reflection(render_graph& graph, const surface_lights& lights,
                                      const image_version& depth)
 {
-    auto image =
-        graph.add<image_resource>("reflection", vk::ImageUsageFlagBits::eColorAttachment |
-                                                    vk::ImageUsageFlagBits::eSampled);
+    auto image = graph.add<image_resource>("reflection", vk::ImageUsageFlagBits::eColorAttachment |
+                                                             vk::ImageUsageFlagBits::eSampled);
     image->format(hdr_format);
 
     auto stage = graph.add<graphics_stage>("reflection");
@@ -175,8 +174,8 @@ std::optional<std::uint32_t> mirrors::find_visible(const frame_uniforms& viewer)
         for (const std::uint32_t i :
              std::span{mesh.indices}.subspan(batch.first_index, batch.index_count)) {
             const glm::vec4 p = to_clip * glm::vec4{mesh.vertices[i].pos, 1.0f};
-            beyond &= (p.x < -p.w) << 0 | (p.x > p.w) << 1 | (p.y < -p.w) << 2 |
-                      (p.y > p.w) << 3 | (p.z < 0.0f) << 4;
+            beyond &= (p.x < -p.w) << 0 | (p.x > p.w) << 1 | (p.y < -p.w) << 2 | (p.y > p.w) << 3 |
+                      (p.z < 0.0f) << 4;
         }
         if (beyond == 0) {
             nearest = batch.mirror;

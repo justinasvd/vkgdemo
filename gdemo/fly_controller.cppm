@@ -32,7 +32,8 @@ public:
     }
 
     /// @brief Only `by.roll` tilts the horizon. Otherwise looking around in circles would.
-    /// @details It turns right away, and not with the next step, so that looking around doesn't lag.
+    /// @details It turns right away, and not with the next step, so that looking around doesn't
+    /// lag.
     void turn(const rotation_angles& by) noexcept
     {
         for (pose* p : {&previous_, &current_}) {

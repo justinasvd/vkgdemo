@@ -210,10 +210,10 @@ using emitter = level_effects::emitter;
 
     // In degrees. Without any, the particles fly in the direction of -X.
     const glm::vec3 angles = glm::radians(bsp::vec3(ent, "Angles").value_or(glm::vec3{}));
-    const glm::quat turn = glm::angleAxis(angles.z, glm::vec3{0.0f, 0.0f, 1.0f}) *
-                           glm::angleAxis(angles.y - glm::half_pi<float>(),
-                                          glm::vec3{0.0f, 1.0f, 0.0f}) *
-                           glm::angleAxis(angles.x, glm::vec3{1.0f, 0.0f, 0.0f});
+    const glm::quat turn =
+        glm::angleAxis(angles.z, glm::vec3{0.0f, 0.0f, 1.0f}) *
+        glm::angleAxis(angles.y - glm::half_pi<float>(), glm::vec3{0.0f, 1.0f, 0.0f}) *
+        glm::angleAxis(angles.x, glm::vec3{1.0f, 0.0f, 0.0f});
 
     const float rate = parse_size(ent, "ParticleCreateRate"); // Despite the name, in seconds
     return {
@@ -313,8 +313,8 @@ static void add_emitters(const bsp::file& file, level_effects& effects)
         }
         e->position = *position;
         effects.emitters.push_back(*e);
-        effects.triggers.emplace_back(
-            e->burst_length > 0.0f ? bsp::value(ent, "TriggerName") : std::string_view{});
+        effects.triggers.emplace_back(e->burst_length > 0.0f ? bsp::value(ent, "TriggerName")
+                                                             : std::string_view{});
     }
 
     std::uint32_t slots = 0;

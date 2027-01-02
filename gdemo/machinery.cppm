@@ -139,7 +139,7 @@ void machinery::reverse(std::uint32_t machine)
 std::optional<std::size_t> machinery::find_control(const pose& eye) const
 {
     static constexpr float max_distance = 140.0f;
-    static constexpr float min_cos = 0.93f; // About 20 degrees
+    static constexpr float min_cos = 0.93f;   // About 20 degrees
     static constexpr float tolerance = 16.0f; // Some of them are halfway in the wall
 
     const glm::vec3 forward = eye.orientation * glm::vec3{0.0f, 0.0f, -1.0f};

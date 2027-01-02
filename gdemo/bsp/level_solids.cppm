@@ -90,8 +90,7 @@ static void clip(std::vector<glm::dvec3>& polygon, const half_space& by)
 /// @brief What can't be passed in a part of the level, where it is while at rest.
 /// @details This comes from the leafs and not from the faces, because some solids are invisible,
 /// and some faces, such as those of water, can be passed.
-export [[nodiscard]] std::vector<convex_solid> build_solids(const level& lvl,
-                                                            const bsp::model& mdl)
+export [[nodiscard]] std::vector<convex_solid> build_solids(const level& lvl, const bsp::model& mdl)
 {
     // The outermost leafs have no end, so give them one
     static constexpr double margin = 64.0;

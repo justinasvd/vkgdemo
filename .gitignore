@@ -3,3 +3,6 @@ build
 # IDEs
 .vscode
 .cache
+
+# Python
+__pycache__

@@ -82,7 +82,7 @@ export struct level {
     std::vector<bsp::leaf> leafs;
     std::vector<bsp::leaf_side> leaf_sides;
     std::vector<bsp::model> models; // The first one is the world, the others can move
-    std::vector<mover> movers; // They never stop
+    std::vector<mover> movers;      // They never stop
 
     std::vector<machine> machines;
     std::vector<sensor> sensors;
@@ -188,8 +188,8 @@ export struct level {
     if (!comes_back) {
         // Something that has turned on its hinges can turn back. Otherwise it has come down for
         // good.
-        const float arrival = *std::ranges::find_if(
-            times, [&](float time) { return is_same(at(time), at(end)); });
+        const float arrival =
+            *std::ranges::find_if(times, [&](float time) { return is_same(at(time), at(end)); });
         legs.push_back({motion_time{begin}, motion_time{arrival}, min_rest});
         if (glm::distance(at(begin).position, at(end).position) < 0.1f) {
             legs.push_back({motion_time{arrival}, motion_time{begin}, min_rest});
@@ -332,9 +332,9 @@ static void add_triggers(const bsp::file& file, level& lvl)
             continue;
         }
         std::vector<std::uint32_t> targets = g.machines;
-        for (const std::string_view target :
-             links | std::views::filter([&](const auto& l) { return l.first == g.trigger; }) |
-                 std::views::values) {
+        for (const std::string_view target : links | std::views::filter([&](const auto& l) {
+                                                 return l.first == g.trigger;
+                                             }) | std::views::values) {
             if (const auto it = std::ranges::find(groups, target, &group::trigger);
                 it != groups.end()) {
                 targets.append_range(it->machines);

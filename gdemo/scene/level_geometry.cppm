@@ -203,8 +203,8 @@ void level_geometry::update(std::span<const glm::mat4> model_transforms,
                             std::chrono::duration<float> time)
 {
     if (model_transforms.size() != mesh_.model_count) {
-        throw std::logic_error{std::format("{} transforms for {} models", model_transforms.size(),
-                                           mesh_.model_count)};
+        throw std::logic_error{
+            std::format("{} transforms for {} models", model_transforms.size(), mesh_.model_count)};
     }
     model_transforms_ = model_transforms;
     texture_shifts_.assign_range(mesh_.textures |
@@ -243,13 +243,11 @@ void level_geometry::draw(const graphics_pass& pass, const vk::raii::CommandBuff
     }
 
     // Blending needs the farthest ones first
-    std::ranges::sort(mesh_.translucent, std::greater{},
-                      [&](const level_mesh::batch& batch) {
-                          const glm::vec4 center{batch.center, 1.0f};
-                          const glm::vec3 d =
-                              glm::vec3{model_transforms_[batch.model] * center} - eye;
-                          return glm::dot(d, d);
-                      });
+    std::ranges::sort(mesh_.translucent, std::greater{}, [&](const level_mesh::batch& batch) {
+        const glm::vec4 center{batch.center, 1.0f};
+        const glm::vec3 d = glm::vec3{model_transforms_[batch.model] * center} - eye;
+        return glm::dot(d, d);
+    });
     for (const level_mesh::batch& batch : mesh_.translucent) {
         if (!skipped_mirror || batch.mirror != skipped_mirror) {
             // They are sorted, so depth is only there for the effects, which come later. What is

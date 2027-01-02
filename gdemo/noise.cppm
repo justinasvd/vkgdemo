@@ -40,13 +40,11 @@ export [[nodiscard]] std::vector<std::byte> cloud_noise(std::uint32_t size)
                     const std::uint32_t y0 = y / cell;
                     const std::uint32_t x1 = (x0 + 1) % period;
                     const std::uint32_t y1 = (y0 + 1) % period;
-                    const float s =
-                        smooth(static_cast<float>(x % cell) / static_cast<float>(cell));
-                    const float t =
-                        smooth(static_cast<float>(y % cell) / static_cast<float>(cell));
-                    sum += weight * std::lerp(std::lerp(hash(x0, y0, seed), hash(x1, y0, seed), s),
-                                              std::lerp(hash(x0, y1, seed), hash(x1, y1, seed), s),
-                                              t);
+                    const float s = smooth(static_cast<float>(x % cell) / static_cast<float>(cell));
+                    const float t = smooth(static_cast<float>(y % cell) / static_cast<float>(cell));
+                    sum +=
+                        weight * std::lerp(std::lerp(hash(x0, y0, seed), hash(x1, y0, seed), s),
+                                           std::lerp(hash(x0, y1, seed), hash(x1, y1, seed), s), t);
                     total += std::exchange(weight, 0.5f * weight);
                 }
                 // Octaves average out, so this makes up for some of the lost contrast

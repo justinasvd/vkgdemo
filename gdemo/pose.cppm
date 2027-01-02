@@ -52,9 +52,9 @@ export struct pose {
         const float yaw = left * std::cos(tilt) + up * std::sin(tilt);
         const float pitch = up * std::cos(tilt) - left * std::sin(tilt);
         const glm::quat untilt = glm::angleAxis(tilt, z_axis);
-        orientation = glm::normalize(glm::angleAxis(yaw, y_axis) * orientation *
-                                     glm::conjugate(untilt) * glm::angleAxis(pitch, x_axis) *
-                                     untilt);
+        orientation =
+            glm::normalize(glm::angleAxis(yaw, y_axis) * orientation * glm::conjugate(untilt) *
+                           glm::angleAxis(pitch, x_axis) * untilt);
     }
 };
 

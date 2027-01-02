@@ -95,7 +95,9 @@ private:
 
 // SPIR-V is a stream of 32-bit words
 alignas(std::uint32_t) static constexpr unsigned char debug_ui_frag_code[] = {
+// clang-format off: see level_shaders.cppm
 #embed <debug_ui.frag.spv>
+    // clang-format on
 };
 
 /// @brief Makes the UI readable on top of anything: white on black, with green controls.

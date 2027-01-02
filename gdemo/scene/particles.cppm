@@ -34,8 +34,8 @@ static constexpr std::uint32_t sort_part = 256;
 class particles
 {
 public:
-    particles(const device& dev, render_graph& graph,
-              std::vector<level_effects::emitter> emitters, std::vector<std::string> triggers);
+    particles(const device& dev, render_graph& graph, std::vector<level_effects::emitter> emitters,
+              std::vector<std::string> triggers);
 
     // Stages refer to it
     particles(particles&&) = delete;
@@ -62,7 +62,7 @@ private:
     node_handle<texture_resource> noise_;
 
     std::vector<level_effects::emitter> emitters_;
-    std::vector<std::string> triggers_; // One for each emitter
+    std::vector<std::string> triggers_;      // One for each emitter
     std::optional<motion_time> last_signal_; // That was looked at
     // The emitter of each particle, and padding, because only powers of two can be sorted
     std::vector<std::uint32_t> slot_emitters_;
@@ -82,8 +82,8 @@ particles::particles(const device& dev, render_graph& graph,
                       shaders::particles_vert())
     , particles_frag_(dev, vk::ShaderStageFlagBits::eFragment, "particles.frag",
                       shaders::particles_frag())
-    , emitter_buffer_(graph.add<buffer_resource>("particle emitters",
-                                                 vk::BufferUsageFlagBits::eStorageBuffer))
+    , emitter_buffer_(
+          graph.add<buffer_resource>("particle emitters", vk::BufferUsageFlagBits::eStorageBuffer))
     , slot_buffer_(
           graph.add<buffer_resource>("particle slots", vk::BufferUsageFlagBits::eStorageBuffer))
     , noise_(graph.add<texture_resource>("noise", vk::Format::eR8G8Unorm,
@@ -174,7 +174,7 @@ image_version particles::add_stages(render_graph& graph, const scene_view& view,
     };
     const auto add_buffer = [&](std::string_view name, vk::BufferUsageFlags usage) {
         return graph.add<buffer_resource>(std::format("{}: {}", view.name, name),
-                                           vk::BufferUsageFlagBits::eStorageBuffer | usage);
+                                          vk::BufferUsageFlagBits::eStorageBuffer | usage);
     };
 
     auto particles = add_buffer("particles", {});
@@ -207,12 +207,10 @@ image_version particles::add_stages(render_graph& graph, const scene_view& view,
     set_up(sort);
     sort->set_shader(particle_sort_comp_);
     sort->bind_buffer(order, 1);
-    sort->add_push_constant_range(
-        {vk::ShaderStageFlagBits::eCompute, 0, sizeof(sort_constants)});
-    sort->set_on_record(
-        [count](const compute_pass& pass, const vk::raii::CommandBuffer& cmd_buf) {
-            record_sort(pass, cmd_buf, count);
-        });
+    sort->add_push_constant_range({vk::ShaderStageFlagBits::eCompute, 0, sizeof(sort_constants)});
+    sort->set_on_record([count](const compute_pass& pass, const vk::raii::CommandBuffer& cmd_buf) {
+        record_sort(pass, cmd_buf, count);
+    });
     const buffer_version sorted = sort->write(simulate->write(order));
 
     auto draw = graph.add<graphics_stage>(std::format("{}: particles", view.name));
@@ -236,11 +234,10 @@ image_version particles::add_stages(render_graph& graph, const scene_view& view,
         vk::BlendFactor::eOne,
         vk::BlendOp::eAdd,
     });
-    draw->set_on_record(
-        [&graph, command = buffer_version{command}](const graphics_pass&,
-                                                    const vk::raii::CommandBuffer& cmd_buf) {
-            cmd_buf.drawIndirect(graph.buffer(command), 0, 1, sizeof(vk::DrawIndirectCommand));
-        });
+    draw->set_on_record([&graph, command = buffer_version{command}](
+                            const graphics_pass&, const vk::raii::CommandBuffer& cmd_buf) {
+        cmd_buf.drawIndirect(graph.buffer(command), 0, 1, sizeof(vk::DrawIndirectCommand));
+    });
     return draw->write(picture.color, load_op::load);
 }
 

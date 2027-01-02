@@ -39,7 +39,7 @@ export struct level_mesh {
         std::array<std::uint8_t, 4> color{255, 255, 255, 255};
         std::array<std::uint8_t, 4> ambient{255, 255, 255, 255}; // Color without the static lights
         std::array<std::uint8_t, 4> light_styles; // All no_style if there is no lightmap
-        float wave = 0.0f;                       // 1 if it sways in a liquid, otherwise 0
+        float wave = 0.0f;                        // 1 if it sways in a liquid, otherwise 0
         float glow = 0.0f; // How far white texels go beyond white, for what gives off light
     };
 
@@ -63,7 +63,7 @@ export struct level_mesh {
         std::uint32_t index_count = 0;
         glm::vec3 center{}; // Of the face while its model is at rest, for the translucent ones
         std::optional<std::uint32_t> mirror; // Index of the mirror that the face belongs to
-        bool see_through = false; // As opposed to one that is solid apart from holes
+        bool see_through = false;            // As opposed to one that is solid apart from holes
     };
 
     /// @brief Mirror faces that share a reflection, because they lie in the same plane.
@@ -195,12 +195,11 @@ public:
                 for (std::int32_t s = 0; s != fc.light_width; ++s) {
                     const std::size_t x = x0 + style * fc.light_width + s;
                     std::byte* texel = &texels_[((height_ + y0 + t) * width + x) * 4];
-                    const auto rest =
-                        without(std::array{std::to_integer<std::uint8_t>(texel[0]),
-                                           std::to_integer<std::uint8_t>(texel[1]),
-                                           std::to_integer<std::uint8_t>(texel[2])},
-                                light_at(static_cast<float>(s), static_cast<float>(t),
-                                         fc.light_styles[style]));
+                    const auto rest = without(std::array{std::to_integer<std::uint8_t>(texel[0]),
+                                                         std::to_integer<std::uint8_t>(texel[1]),
+                                                         std::to_integer<std::uint8_t>(texel[2])},
+                                              light_at(static_cast<float>(s), static_cast<float>(t),
+                                                       fc.light_styles[style]));
                     std::ranges::copy(std::as_bytes(std::span{rest}), texel);
                 }
             }
@@ -372,9 +371,8 @@ private:
             }
         }
     };
-    for_each_vertex([&](std::int32_t i, glm::vec3 normal) {
-        around[file.vert_index[i]].push_back(normal);
-    });
+    for_each_vertex(
+        [&](std::int32_t i, glm::vec3 normal) { around[file.vert_index[i]].push_back(normal); });
 
     std::vector<glm::vec3> normals(file.vert_index.size(), glm::vec3{0.0f});
     for_each_vertex([&](std::int32_t i, glm::vec3 normal) {
@@ -488,11 +486,11 @@ export [[nodiscard]] level_mesh build_level_mesh(const bsp::file& file, const le
         if (!std::ranges::contains(sky.textures, -1)) {
             const bsp::texture& top = file.textures[sky.textures.front()];
             level_mesh::texture tex{.name = "sky",
-                               .width = static_cast<std::uint32_t>(top.width),
-                               .height = static_cast<std::uint32_t>(top.height),
-                               .mip_levels = bsp::texture::mip_levels,
-                               .layers = static_cast<std::uint32_t>(sky.textures.size()),
-                               .repeat = false};
+                                    .width = static_cast<std::uint32_t>(top.width),
+                                    .height = static_cast<std::uint32_t>(top.height),
+                                    .mip_levels = bsp::texture::mip_levels,
+                                    .layers = static_cast<std::uint32_t>(sky.textures.size()),
+                                    .repeat = false};
             for (const std::int32_t i : sky.textures) {
                 const bsp::texture& side = file.textures[i];
                 if (side.width != top.width || side.height != top.height) {
@@ -518,10 +516,10 @@ export [[nodiscard]] level_mesh build_level_mesh(const bsp::file& file, const le
             slot = static_cast<std::uint32_t>(mesh.textures.size());
             auto& tex = mesh.textures.emplace_back(
                 level_mesh::texture{.name = std::string{src.name()},
-                               .width = static_cast<std::uint32_t>(src.width),
-                               .height = static_cast<std::uint32_t>(src.height),
-                               .mip_levels = bsp::texture::mip_levels,
-                               .motion = motions[index]});
+                                    .width = static_cast<std::uint32_t>(src.width),
+                                    .height = static_cast<std::uint32_t>(src.height),
+                                    .mip_levels = bsp::texture::mip_levels,
+                                    .motion = motions[index]});
             append_texels(file, src, tex.texels);
         }
         return *slot;
@@ -553,8 +551,9 @@ export [[nodiscard]] level_mesh build_level_mesh(const bsp::file& file, const le
             std::span{file.vert_index}.subspan(fc.first_vert, fc.n_verts) |
             std::views::transform([&](std::int32_t i) { return file.verts[i]; }));
         const auto extent = [&](int axis) {
-            return std::ranges::minmax(
-                positions | std::views::transform([&](glm::vec3 v) { return glm::dot(v, ti.axes[axis]); }));
+            return std::ranges::minmax(positions | std::views::transform([&](glm::vec3 v) {
+                                           return glm::dot(v, ti.axes[axis]);
+                                       }));
         };
         const std::array extents{extent(0), extent(1)};
         const bsp::texture& tex = file.textures[ti.texture];
@@ -594,14 +593,13 @@ export [[nodiscard]] level_mesh build_level_mesh(const bsp::file& file, const le
             const float depth = glm::dot(positions.front(), normal);
             if (std::abs(volume) > 1e-6f) {
                 atlas.take_out(file, face_index, [&](float s, float t, std::uint32_t style) {
-                    const glm::vec3 point = (16.0f * (s + light_origin[0]) * to_s +
-                                             16.0f * (t + light_origin[1]) * to_t +
-                                             depth * to_normal) /
-                                            volume;
-                    return 255.0f * baked_light(file, lights.baked,
-                                                style < light_style_count ? style : 0,
-                                                light_sample(point, normal, positions, center),
-                                                normal);
+                    const glm::vec3 point =
+                        (16.0f * (s + light_origin[0]) * to_s +
+                         16.0f * (t + light_origin[1]) * to_t + depth * to_normal) /
+                        volume;
+                    return 255.0f *
+                           baked_light(file, lights.baked, style < light_style_count ? style : 0,
+                                       light_sample(point, normal, positions, center), normal);
                 });
             }
         }
@@ -619,8 +617,8 @@ export [[nodiscard]] level_mesh build_level_mesh(const bsp::file& file, const le
                 .glow = glow,
             });
             if (has_lightmap) {
-                v.light_uv = atlas.uv(face_index, light_coord(distance[0], 0),
-                                      light_coord(distance[1], 1));
+                v.light_uv =
+                    atlas.uv(face_index, light_coord(distance[0], 0), light_coord(distance[1], 1));
                 v.light_step = static_cast<float>(fc.light_width) / lightmap_atlas::width;
                 v.light_styles = fc.light_styles;
                 for (std::uint8_t& style : v.light_styles) {

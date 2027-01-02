@@ -69,12 +69,13 @@ public:
     [[nodiscard]] vk::ImageView view() const { return image_view_; }
 };
 
-[[nodiscard]] static vk::Image create_image(
-    VmaAllocator alloc, vk::Format format, vk::ImageUsageFlags usage,
-    vk::SampleCountFlagBits sample_count, vk::Extent2D extent, api_c_str name,
-    const image_shape& shape,
-    VmaAllocation& allocation_, // These two are filled in
-    VmaAllocationInfo& allocation_info_)
+[[nodiscard]] static vk::Image create_image(VmaAllocator alloc, vk::Format format,
+                                            vk::ImageUsageFlags usage,
+                                            vk::SampleCountFlagBits sample_count,
+                                            vk::Extent2D extent, api_c_str name,
+                                            const image_shape& shape,
+                                            VmaAllocation& allocation_, // These two are filled in
+                                            VmaAllocationInfo& allocation_info_)
 {
     const vk::ImageCreateInfo image_ci{
         vk::ImageCreateFlags{},

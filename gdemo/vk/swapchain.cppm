@@ -67,8 +67,7 @@ public:
     /// @return The index of the next image, or nothing if the swapchain has to be recreated first.
     /// `available` is left unsignalled in that case.
     [[nodiscard]] std::optional<std::uint32_t> acquire_next_image_index(
-        vk::Semaphore available,
-        std::uint64_t timeout = std::numeric_limits<std::uint64_t>::max());
+        vk::Semaphore available, std::uint64_t timeout = std::numeric_limits<std::uint64_t>::max());
 
     // None of the old images may still be in use.
     void recreate(const device& dev, const window_surface& surface, unsigned int width,
@@ -106,8 +105,9 @@ swapchain::swapchain(const device& dev, const window_surface& surface, unsigned 
 }
 
 // Prefers low latency, as far as the policy allows.
-[[nodiscard]] static vk::PresentModeKHR
-choose_present_mode(const device& dev, const window_surface& surface, present_policy policy)
+[[nodiscard]] static vk::PresentModeKHR choose_present_mode(const device& dev,
+                                                            const window_surface& surface,
+                                                            present_policy policy)
 {
     using enum vk::PresentModeKHR;
     static constexpr std::array no_tearing{eMailbox, eFifo};
@@ -217,16 +217,16 @@ void swapchain::recreate(const device& dev, const window_surface& surface, unsig
 
     views_.reserve(images_.size());
     for (const vk::Image image : images_) {
-        views_.push_back(dev.named(
-            dev.handle().createImageView(vk::ImageViewCreateInfo{
-                {},
-                image,
-                vk::ImageViewType::e2D,
-                format_,
-                {},
-                vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
-            }),
-            name_));
+        views_.push_back(
+            dev.named(dev.handle().createImageView(vk::ImageViewCreateInfo{
+                          {},
+                          image,
+                          vk::ImageViewType::e2D,
+                          format_,
+                          {},
+                          vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+                      }),
+                      name_));
     }
     while (finished_.size() < images_.size()) {
         finished_.push_back(dev.named(dev.handle().createSemaphore(vk::SemaphoreCreateInfo{}),

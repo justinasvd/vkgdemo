@@ -93,10 +93,8 @@ private:
 {
     std::vector<shadow_caster> res;
     for (const light& l : lights.baked) {
-        res.push_back({.position = l.position,
-                       .reach = l.reach,
-                       .center = l.position,
-                       .radius = l.reach});
+        res.push_back(
+            {.position = l.position, .reach = l.reach, .center = l.position, .radius = l.reach});
     }
     for (const dynamic_light& l : lights.dynamic) {
         res.push_back({.position = l.position,
@@ -238,8 +236,8 @@ void lighting::update(std::chrono::duration<float> time, light_mode mode, bool b
     const auto dynamic = std::span{gpu_lights_}.subspan(lights_.baked.size());
     for (const auto [i, l] : std::views::enumerate(lights_.dynamic)) {
         const light now = l.at(time, static_cast<std::uint32_t>(i));
-        dynamic[i].position = glm::vec3{geometry_.model_transform(l.model) *
-                                        glm::vec4{now.position, 1.0f}};
+        dynamic[i].position =
+            glm::vec3{geometry_.model_transform(l.model) * glm::vec4{now.position, 1.0f}};
         dynamic[i].reach = bolts || !l.bolt ? now.reach : 0.0f;
         dynamic[i].color = now.color;
     }

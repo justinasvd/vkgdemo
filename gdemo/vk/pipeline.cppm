@@ -98,8 +98,7 @@ export struct attachment_formats {
     };
 
     const vk::Viewport viewport{
-        0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height),
-        0.0f, 1.0f,
+        0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f, 1.0f,
     };
 
     const vk::PipelineViewportStateCreateInfo viewport_state{

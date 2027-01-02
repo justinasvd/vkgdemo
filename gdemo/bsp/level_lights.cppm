@@ -233,8 +233,8 @@ export [[nodiscard]] glm::vec3 baked_light(const bsp::file& file, std::span<cons
         .position = *origin,
         .reach = reach,
         .color = brightest > 0.0f ? color / brightest : color,
-        .style = style < static_cast<float>(light_style_count) ? static_cast<std::uint32_t>(style)
-                                                               : 0,
+        .style =
+            style < static_cast<float>(light_style_count) ? static_cast<std::uint32_t>(style) : 0,
     };
     if (bsp::value(ent, "classname") == "spotlight") {
         const glm::vec3 angles = glm::radians(bsp::vec3(ent, "angles").value_or(glm::vec3{}));

@@ -133,7 +133,7 @@ private:
     picture_settings picture_settings_;
     std::variant<fly_controller, walk_controller> controller_; // Refers to physics_
     fixed_timestep timestep_{tick};
-    clock::duration time_{0}; // In the world, which stands still during a pause
+    clock::duration time_{0};         // In the world, which stands still during a pause
     clock::duration stepped_time_{0}; // The part of it that the simulation has gone through
     clock::time_point last_frame_ = clock::now();
     frame_rate frame_rate_;
@@ -288,8 +288,8 @@ void application::show_frame_rate() const
         if (!stages.empty()) {
             ImGui::Separator();
             const auto times = stages | std::views::transform(&stage_time::time);
-            gpu_line("GPU", std::ranges::fold_left(times, std::chrono::duration<double>{},
-                                                   std::plus{}));
+            gpu_line("GPU",
+                     std::ranges::fold_left(times, std::chrono::duration<double>{}, std::plus{}));
             for (const stage_time& s : stages) {
                 gpu_line(s.stage, s.time);
             }

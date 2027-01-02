@@ -158,14 +158,12 @@ inline void erase_unsupported(std::vector<const char*>& elem, const std::vector<
     // Required by eEnumeratePortabilityKHR
     optional_extensions.push_back(vk::KHRPortabilityEnumerationExtensionName);
 
-    return vk::raii::Instance{ctx, vk::InstanceCreateInfo{
-                                       vk::InstanceCreateFlagBits::eEnumeratePortabilityKHR,
-                                       &app_info,
-                                       static_cast<unsigned int>(optional_layers.size()),
-                                       optional_layers.data(),
-                                       static_cast<unsigned int>(optional_extensions.size()),
-                                       optional_extensions.data()
-                                   }};
+    return vk::raii::Instance{
+        ctx, vk::InstanceCreateInfo{vk::InstanceCreateFlagBits::eEnumeratePortabilityKHR, &app_info,
+                                    static_cast<unsigned int>(optional_layers.size()),
+                                    optional_layers.data(),
+                                    static_cast<unsigned int>(optional_extensions.size()),
+                                    optional_extensions.data()}};
 }
 
 static vk::Bool32 renderer_debug_callback(
