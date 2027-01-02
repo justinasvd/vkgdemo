@@ -71,8 +71,9 @@ public:
     }
 
     /// @brief Moves on to the next frame. Comes after level_geometry::update().
+    /// @param bolts Whether those give off light
     /// @param views The cameras of this frame
-    void update(std::chrono::duration<float> time, light_mode mode,
+    void update(std::chrono::duration<float> time, light_mode mode, bool bolts,
                 std::span<const frame_uniforms* const> views);
 
 private:
@@ -226,7 +227,7 @@ std::vector<std::uint32_t> lighting::build_grid() const
     return words;
 }
 
-void lighting::update(std::chrono::duration<float> time, light_mode mode,
+void lighting::update(std::chrono::duration<float> time, light_mode mode, bool bolts,
                       std::span<const frame_uniforms* const> views)
 {
     shadow_maps_.update(mode == light_mode::shadowed ? views
@@ -239,7 +240,7 @@ void lighting::update(std::chrono::duration<float> time, light_mode mode,
         const light now = l.at(time, static_cast<std::uint32_t>(i));
         dynamic[i].position = glm::vec3{geometry_.model_transform(l.model) *
                                         glm::vec4{now.position, 1.0f}};
-        dynamic[i].reach = now.reach;
+        dynamic[i].reach = bolts || !l.bolt ? now.reach : 0.0f;
         dynamic[i].color = now.color;
     }
     light_buffer_->schedule_upload(std::span<const gpu_light>{gpu_lights_});

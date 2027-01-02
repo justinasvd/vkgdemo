@@ -77,10 +77,55 @@ export struct level_effects {
     };
     static_assert(sizeof(fog_light) == 32);
 
+    /// @brief A discharge that crackles between two points, or a laser beam. Mirrors
+    /// shaders/bolt.glsl, in std430.
+    struct bolt {
+        glm::vec3 from{};
+        float stray = 0.0f; // How far it may get from the straight line; 0 for a laser beam
+        glm::vec3 to{};
+        float radius = 0.0f;
+        glm::vec3 color{};      // Linear
+        std::uint32_t seed = 0; // Each one looks different
+        // These change from frame to frame
+        std::uint32_t strike = 0; // Each one takes another path
+        float brightness = 1.0f;
+        std::array<float, 2> padding{};
+
+        [[nodiscard]] bool is_laser() const noexcept { return stray == 0.0f; }
+
+        /// @return What it is like at some point in time
+        [[nodiscard]] bolt at(std::chrono::duration<float> time) const noexcept;
+    };
+    static_assert(sizeof(bolt) == 64 && offsetof(bolt, strike) == 48);
+
     std::vector<corona> coronas;
     std::vector<emitter> emitters;
     std::vector<fog_light> fog_lights;
+    std::vector<bolt> bolts; // Laser beams come last
 };
+
+level_effects::bolt level_effects::bolt::at(std::chrono::duration<float> time) const noexcept
+{
+    bolt res = *this;
+    if (is_laser()) {
+        return res;
+    }
+    static constexpr float strikes_per_second = 12.0f;
+    // Not all at the same moment
+    const float position =
+        time.count() * strikes_per_second + 0.618f * static_cast<float>(seed % 64);
+    const float number = std::floor(position);
+    res.strike = static_cast<std::uint32_t>(number);
+
+    std::uint32_t h = res.strike * 0x8da6b343u ^ seed * 0xd8163841u;
+    h = (h ^ h >> 15) * 0x2c1b3c6du;
+    h = (h ^ h >> 12) * 0x297a2d39u;
+    const float random = static_cast<float>((h ^ h >> 15) >> 8) / 16777215.0f;
+    // A strike starts bright, and fades. It never goes dark, because the light around it would
+    // flash like a strobe.
+    res.brightness = std::lerp(0.7f, 1.0f, random) * std::lerp(1.0f, 0.75f, position - number);
+    return res;
+}
 
 /// @brief Parses a color from 0 to 255, which is meant for a display.
 /// @return It is linear
@@ -280,9 +325,71 @@ static void add_emitters(const bsp::file& file, level_effects& effects)
     }
 }
 
+/// @brief Reads everything that goes from one point to another.
+/// @return Laser beams come last
+[[nodiscard]] std::vector<level_effects::bolt> parse_bolts(const bsp::file& file)
+{
+    const auto find_end = [&file](std::string_view name) -> const bsp::entity* {
+        const auto it = std::ranges::find_if(file.entities, [name](const bsp::entity& ent) {
+            return bsp::value(ent, "classname") == "EM_EffectPos" &&
+                   bsp::same_name(bsp::value(ent, "%name%"), name);
+        });
+        return it != file.entities.end() ? &*it : nullptr;
+    };
+    const auto position = [](const bsp::entity* end) {
+        return end != nullptr ? bsp::vec3(*end, "Position") : std::nullopt;
+    };
+    // The level only has a placeholder for the position then
+    const auto moves_with_actor = [](const bsp::entity* end) {
+        return end != nullptr && !bsp::value(*end, "AStart").empty();
+    };
+
+    std::vector<level_effects::bolt> bolts;
+    for (const bsp::entity& ent : file.entities) {
+        if (bsp::value(ent, "classname") != "EM_Electric") {
+            continue;
+        }
+        const bsp::entity* const source = find_end(bsp::value(ent, "Source"));
+        const bsp::entity* const dest = find_end(bsp::value(ent, "Dest"));
+        if (moves_with_actor(source) || moves_with_actor(dest)) {
+            continue; // There are no actors yet
+        }
+        const auto from = position(source);
+        const auto to = position(dest);
+        if (!from || !to || *from == *to) {
+            spdlog::warn("{} has no start or no end", bsp::value(ent, "%name%"));
+            continue;
+        }
+        const float length = glm::distance(*from, *to);
+        const float stray = std::min(parse_size(ent, "Offset"), 1.0f) * length;
+
+        // White stands for the color of the bitmap, which isn't a part of the level. Judging by
+        // the names, beams were red. The color of the others is a matter of taste.
+        glm::vec3 color = parse_color(ent, "Color").value_or(glm::vec3{1.0f});
+        if (color == glm::vec3{1.0f}) {
+            color = stray == 0.0f ? glm::vec3{1.0f, 0.0f, 0.0f} : glm::vec3{0.35f, 0.55f, 1.0f};
+        }
+
+        // The bitmap was mostly transparent
+        // Those of the beams even more so.
+        const float radius_per_width = stray == 0.0f ? 0.03f : 0.07f;
+        bolts.push_back({
+            .from = *from,
+            .stray = stray,
+            .to = *to,
+            .radius = std::min(radius_per_width * parse_size(ent, "SegmentWidth"), 0.1f * length),
+            .color = color,
+            .seed = static_cast<std::uint32_t>(bolts.size()),
+        });
+    }
+    std::ranges::stable_partition(bolts, std::not_fn(&level_effects::bolt::is_laser));
+    return bolts;
+}
+
 export [[nodiscard]] level_effects build_level_effects(const bsp::file& file)
 {
     level_effects effects;
+    effects.bolts = parse_bolts(file);
     add_emitters(file, effects);
     for (const bsp::entity& ent : file.entities) {
         // The same thing, by different authors
@@ -319,8 +426,9 @@ export [[nodiscard]] level_effects build_level_effects(const bsp::file& file)
             }
         }
     }
-    spdlog::debug("Effects: {} coronas, {} sources of particles, {} fog lights",
-                  effects.coronas.size(), effects.emitters.size(), effects.fog_lights.size());
+    spdlog::debug("Effects: {} coronas, {} sources of particles, {} fog lights, {} bolts",
+                  effects.coronas.size(), effects.emitters.size(), effects.fog_lights.size(),
+                  effects.bolts.size());
     return effects;
 }
 

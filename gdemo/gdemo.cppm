@@ -6,6 +6,7 @@ export module gdemo;
 // Every interface partition has to be re-exported, [module.unit]/3
 export import :api_c_str;
 export import :application;
+export import :bolts;
 export import :bsp_file;
 export import :camera;
 export import :coronas;

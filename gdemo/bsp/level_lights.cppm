@@ -11,6 +11,7 @@ import std;
 import glm;
 import :bsp_file;
 import :entity;
+import :level_effects;
 import :motion;
 
 namespace gdemo
@@ -90,6 +91,9 @@ export struct dynamic_light {
     float period = 1.0f; // In seconds
     bool is_smooth = true;
 
+    // If it comes from one, it flickers along with it
+    std::optional<level_effects::bolt> bolt;
+
     // A sphere that it never leaves, along with everything that it lights up
     glm::vec3 center{};
     float radius = 0.0f;
@@ -122,7 +126,9 @@ light dynamic_light::at(std::chrono::duration<float> time, std::uint32_t seed) c
 {
     float reach = 1.0f;
     float color = 1.0f;
-    if (pattern.empty()) {
+    if (bolt) {
+        reach = color = bolt->at(time).brightness;
+    } else if (pattern.empty()) {
         static constexpr float steps_per_second = 10.0f;
         reach = flicker(time.count() * steps_per_second, 2 * seed);
         color = flicker(time.count() * steps_per_second, 2 * seed + 1);
@@ -311,6 +317,33 @@ static void enclose_path(const bsp::file& file, dynamic_light& l)
     l.radius = l.max_reach + 0.5f * glm::distance(min, max) * 1.05f;
 }
 
+/// @brief Adds the light of a discharge. Long ones get several lights in a row.
+static void add_bolt_lights(const bsp::file& file, const level_effects::bolt& bolt,
+                            std::vector<dynamic_light>& lights)
+{
+    static constexpr float spacing = 260.0f;
+    const float length = glm::distance(bolt.from, bolt.to);
+    const int count = std::max(static_cast<int>(std::min(length / spacing, 8.0f) + 0.5f), 1);
+
+    // A matter of taste
+    const float reach = std::min(180.0f + 0.5f * length, 400.0f);
+    const glm::vec3 color = glm::pow(bolt.color, glm::vec3{1.0f / 2.2f}); // To sRGB, more or less
+    for (int i = 0; i != count; ++i) {
+        const float place = (static_cast<float>(i) + 0.5f) / static_cast<float>(count);
+        const glm::vec3 position = glm::mix(bolt.from, bolt.to, place);
+        if (is_solid(file, 0, position)) {
+            continue;
+        }
+        lights.push_back({.position = position,
+                          .max_reach = reach,
+                          .min_color = glm::vec3{0.0f},
+                          .max_color = color,
+                          .bolt = bolt,
+                          .center = position,
+                          .radius = reach});
+    }
+}
+
 export [[nodiscard]] level_lights build_level_lights(const bsp::file& file)
 {
     level_lights lights;
@@ -325,6 +358,11 @@ export [[nodiscard]] level_lights build_level_lights(const bsp::file& file)
                 enclose_path(file, *l);
                 lights.dynamic.push_back(*std::move(l));
             }
+        }
+    }
+    for (const level_effects::bolt& bolt : parse_bolts(file)) {
+        if (!bolt.is_laser()) {
+            add_bolt_lights(file, bolt, lights.dynamic);
         }
     }
     spdlog::debug("Lights: {} static, {} dynamic", lights.baked.size(), lights.dynamic.size());

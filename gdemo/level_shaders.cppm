@@ -16,6 +16,12 @@ alignas(std::uint32_t) inline constexpr unsigned char bloom_down_frag_code[] = {
 alignas(std::uint32_t) inline constexpr unsigned char bloom_up_frag_code[] = {
 #embed <bloom_up.frag.spv>
 };
+alignas(std::uint32_t) inline constexpr unsigned char bolt_frag_code[] = {
+#embed <bolt.frag.spv>
+};
+alignas(std::uint32_t) inline constexpr unsigned char bolt_vert_code[] = {
+#embed <bolt.vert.spv>
+};
 alignas(std::uint32_t) inline constexpr unsigned char corona_comp_code[] = {
 #embed <corona.comp.spv>
 };
@@ -69,6 +75,14 @@ alignas(std::uint32_t) inline constexpr unsigned char tonemap_frag_code[] = {
 [[nodiscard]] inline std::span<const std::byte> bloom_up_frag() noexcept
 {
     return std::as_bytes(std::span{bloom_up_frag_code});
+}
+[[nodiscard]] inline std::span<const std::byte> bolt_frag() noexcept
+{
+    return std::as_bytes(std::span{bolt_frag_code});
+}
+[[nodiscard]] inline std::span<const std::byte> bolt_vert() noexcept
+{
+    return std::as_bytes(std::span{bolt_vert_code});
 }
 [[nodiscard]] inline std::span<const std::byte> corona_comp() noexcept
 {

@@ -136,6 +136,7 @@ set(SOURCE_FILES
   gdemo/noise.cppm
   gdemo/physics.cppm
   gdemo/pose.cppm
+  gdemo/scene/bolts.cppm
   gdemo/scene/coronas.cppm
   gdemo/scene/fog_lights.cppm
   gdemo/scene/level_geometry.cppm
@@ -169,6 +170,8 @@ set(SOURCE_FILES
 set(SHADER_FILES
   shaders/bloom_down.frag
   shaders/bloom_up.frag
+  shaders/bolt.frag
+  shaders/bolt.vert
   shaders/corona.comp
   shaders/corona.frag
   shaders/corona.vert

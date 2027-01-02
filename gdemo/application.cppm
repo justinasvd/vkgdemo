@@ -315,6 +315,7 @@ void application::show_settings()
             p.coronas = percent / 100.0f;
         }
         ImGui::Checkbox("Particles", &p.particles);
+        ImGui::Checkbox("Lightning and lasers", &p.bolts);
         ImGui::Checkbox("Lights", &p.lights);
         ImGui::BeginDisabled(!p.lights);
         ImGui::Checkbox("Shadows", &p.shadows);

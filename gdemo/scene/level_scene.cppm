@@ -3,6 +3,7 @@
 
 export module gdemo:level_scene;
 
+import :bolts;
 import :camera;
 import :coronas;
 import :device;
@@ -29,6 +30,7 @@ export struct picture_settings {
     float bloom = 0.1f;    // The share of the light that is spread around; 0 turns it off
     float coronas = 1.0f;  // How bright they are; 0 turns them off
     bool particles = true;
+    bool bolts = true;   // And the light that they give off
     bool lights = true;  // Otherwise there are only the lightmaps
     bool shadows = true; // Otherwise the static lights stay in the lightmaps
 };
@@ -86,6 +88,7 @@ private:
     mirrors mirrors_;
     particles particles_;
     fog_lights fog_lights_;
+    bolts bolts_;
     coronas coronas_;
     post_processing post_processing_;
 
@@ -102,6 +105,7 @@ level_scene::level_scene(const device& dev, render_graph& graph, level_mesh mesh
     , mirrors_(dev, graph, geometry_)
     , particles_(dev, graph, std::move(effects.emitters))
     , fog_lights_(dev, graph, std::move(effects.fog_lights))
+    , bolts_(dev, graph, std::move(effects.bolts))
     , coronas_(dev, graph, std::move(effects.coronas))
     , post_processing_(dev)
 {
@@ -123,6 +127,7 @@ image_version level_scene::add_stages(render_graph& graph, const image_version& 
     const auto add_effects = [&](const scene_view& view, scene_images picture) {
         picture.color = particles_.add_stages(graph, view, picture);
         picture.color = fog_lights_.add_stages(graph, view, picture);
+        picture.color = bolts_.add_stages(graph, view, picture);
         return coronas_.add_stages(graph, view, picture);
     };
 
@@ -159,10 +164,11 @@ void level_scene::update(const frame_view& view, vk::Extent2D extent)
     update_uniforms(view, extent);
     mirrors_.update(uniforms_, extent);
     const std::array views{&std::as_const(uniforms_), &mirrors_.uniforms()};
-    lighting_.update(view.time, uniforms_.light_mode,
+    lighting_.update(view.time, uniforms_.light_mode, view.picture.bolts,
                      std::span{views}.first(mirrors_.visible() ? 2 : 1));
     particles_.enable(view.picture.particles);
     fog_lights_.enable(view.picture.lights);
+    bolts_.update(view.time, view.picture.bolts);
     coronas_.update(view.model_transforms, view.picture.coronas);
     post_processing_.update(view.picture.exposure, view.picture.bloom);
 }
